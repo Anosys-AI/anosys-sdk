@@ -59,6 +59,10 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(hook_runner, "STATE_FILE", tmp_path / "state.json")
     monkeypatch.setattr(hook_runner, "LOG_FILE", tmp_path / "anosys_hook.log")
     monkeypatch.setattr(hook_runner, "DRY_RUN", False)
+    # never read the real ~/.codex (sessions) from a test
+    monkeypatch.setattr(hook_runner, "CODEX_HOME", tmp_path / "codex_home")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex_home"))
     return tmp_path
 
 

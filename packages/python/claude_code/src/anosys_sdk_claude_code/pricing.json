@@ -1,0 +1,27 @@
+{
+  "_source": "Anthropic model pricing, https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-11-29). USD per million tokens. Cache writes are priced from the base input rate: 5-minute write x1.25, 1-hour write x2; cache reads x cacheReadMultiplier (0.1 on most models, 0.05 on Opus 5.5 / Sonnet 5.5, 0.025 on Fable/Mythos 5.1 and 5.2). Keep identical to packages/python/claude_code/src/anosys_sdk_claude_code/pricing.json.",
+  "cacheWrite5mMultiplier": 1.25,
+  "cacheWrite1hMultiplier": 2.0,
+  "families": [
+    { "ids": ["claude-fable-5-2", "claude-mythos-5-2"], "in": 8.0, "out": 40.0, "cacheReadMultiplier": 0.025, "fast": { "in": 16.0, "out": 80.0 } },
+    { "ids": ["claude-fable-5-1", "claude-mythos-5-1"], "in": 10.0, "out": 50.0, "cacheReadMultiplier": 0.025 },
+    { "ids": ["claude-fable-5", "claude-mythos-5"], "in": 10.0, "out": 50.0, "cacheReadMultiplier": 0.1 },
+    { "ids": ["claude-opus-5-5"], "in": 4.0, "out": 20.0, "cacheReadMultiplier": 0.05, "fast": { "in": 8.0, "out": 40.0 } },
+    { "ids": ["claude-opus-5", "claude-opus-4-8"], "in": 5.0, "out": 25.0, "cacheReadMultiplier": 0.1, "fast": { "in": 10.0, "out": 50.0 } },
+    { "ids": ["claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5"], "in": 5.0, "out": 25.0, "cacheReadMultiplier": 0.1 },
+    { "ids": ["claude-opus-4-1", "claude-opus-4"], "in": 15.0, "out": 75.0, "cacheReadMultiplier": 0.1 },
+    { "ids": ["claude-sonnet-5-5"], "in": 2.0, "out": 10.0, "cacheReadMultiplier": 0.05 },
+    { "ids": ["claude-sonnet-5"], "in": 2.0, "out": 10.0, "cacheReadMultiplier": 0.1 },
+    { "ids": ["claude-sonnet-4-6"], "in": 3.0, "out": 15.0, "cacheReadMultiplier": 0.1 },
+    {
+      "ids": ["claude-sonnet-4-5", "claude-sonnet-4"], "in": 3.0, "out": 15.0, "cacheReadMultiplier": 0.1,
+      "longContext": { "above": 200000, "in": 6.0, "out": 22.5, "_note": "1M-context beta rates (2x input, 1.5x output). No longer listed on the pricing page as of 2026-11-29 (these models now list a 200K window); kept for older transcripts." }
+    },
+    { "ids": ["claude-haiku-5-5"], "in": 0.10, "out": 0.50, "cacheReadMultiplier": 0.1, "longContext": { "above": 100000, "in": 0.50, "out": 2.50 } },
+    { "ids": ["claude-haiku-4-5"], "in": 1.0, "out": 5.0, "cacheReadMultiplier": 0.1 },
+    { "ids": ["claude-3-7-sonnet", "claude-3-5-sonnet"], "in": 3.0, "out": 15.0, "cacheReadMultiplier": 0.1, "_note": "retired; rates kept from the previous table, not on the current pricing page" },
+    { "ids": ["claude-3-opus"], "in": 15.0, "out": 75.0, "cacheReadMultiplier": 0.1, "_note": "retired; rates kept from the previous table" },
+    { "ids": ["claude-3-5-haiku"], "in": 1.0, "out": 5.0, "cacheReadMultiplier": 0.1, "_note": "retired; rates kept from the previous table" },
+    { "ids": ["<synthetic>"], "in": 0.0, "out": 0.0, "cacheReadMultiplier": 0.0, "_note": "Claude Code's placeholder for locally generated messages: no API spend" }
+  ]
+}

@@ -225,109 +225,54 @@ describe('hookRunner exports', () => {
 // installer.validateApiKey
 // ---------------------------------------------------------------------------
 
+
+// A local resolver: the key must arrive in a POST body, never in the URL.
+async function withResolver(apiUrl, fn) {
+  const http = require('http');
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, ua: req.headers['user-agent'], body });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ apiUrl }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const saved = process.env.ANOSYS_RESOLVER_URL;
+  process.env.ANOSYS_RESOLVER_URL = `http://127.0.0.1:${server.address().port}/api/resolveapikeys`;
+  try {
+    return await fn(seen);
+  } finally {
+    if (saved === undefined) delete process.env.ANOSYS_RESOLVER_URL; else process.env.ANOSYS_RESOLVER_URL = saved;
+    await new Promise((r) => server.close(r));
+  }
+}
+
 describe('installer.validateApiKey', () => {
-  let originalGet;
-  before(() => {
-    originalGet = require('https').get;
-  });
-  after(() => {
-    require('https').get = originalGet;
-  });
-
-  it('returns true for valid claudecode key containing /cc/', async () => {
-    require('https').get = (options, callback) => {
-      assert.ok(options.path.includes('apikey=test-cc-key'));
-      const res = {
-        statusCode: 200,
-        on: (event, handler) => {
-          if (event === 'data') {
-            handler(Buffer.from(JSON.stringify({ apiUrl: 'https://api.anosys.ai/cc/ingest' })));
-          }
-          if (event === 'end') {
-            handler();
-          }
-        }
-      };
-      callback(res);
-      return { on: () => {} };
-    };
-    const isValid = await installer.validateApiKey('test-cc-key', 'claudecode');
-    assert.equal(isValid, true);
+  it('posts the key and checks the endpoint type', async () => {
+    await withResolver('https://api.anosys.ai/cc/ingest', async (seen) => {
+      assert.equal(await installer.validateApiKey('test-cc-key', 'claudecode'), true);
+      assert.equal(await installer.validateApiKey('test-cc-key', 'otel'), false);
+      assert.equal(seen[0].method, 'POST');
+      assert.equal(seen[0].url, '/api/resolveapikeys');
+      assert.equal(seen[0].ua, 'anosys-claude-code-installer');
+      assert.deepEqual(JSON.parse(seen[0].body), { apikey: 'test-cc-key', type: 'anosys' });
+    });
+    await withResolver('https://api.anosys.ai/t/ingest', async () => {
+      assert.equal(await installer.validateApiKey('test-t-key', 'otel'), true);
+      assert.equal(await installer.validateApiKey('test-t-key', 'claudecode'), false);
+    });
   });
 
-  it('returns false for invalid claudecode key not containing /cc/', async () => {
-    require('https').get = (options, callback) => {
-      const res = {
-        statusCode: 200,
-        on: (event, handler) => {
-          if (event === 'data') {
-            handler(Buffer.from(JSON.stringify({ apiUrl: 'https://api.anosys.ai/t/ingest' })));
-          }
-          if (event === 'end') {
-            handler();
-          }
-        }
-      };
-      callback(res);
-      return { on: () => {} };
-    };
-    const isValid = await installer.validateApiKey('test-t-key', 'claudecode');
-    assert.equal(isValid, false);
-  });
-
-  it('returns true for valid otel key containing /t/', async () => {
-    require('https').get = (options, callback) => {
-      const res = {
-        statusCode: 200,
-        on: (event, handler) => {
-          if (event === 'data') {
-            handler(Buffer.from(JSON.stringify({ apiUrl: 'https://api.anosys.ai/t/ingest' })));
-          }
-          if (event === 'end') {
-            handler();
-          }
-        }
-      };
-      callback(res);
-      return { on: () => {} };
-    };
-    const isValid = await installer.validateApiKey('test-t-key', 'otel');
-    assert.equal(isValid, true);
-  });
-
-  it('returns false for invalid otel key not containing /t/', async () => {
-    require('https').get = (options, callback) => {
-      const res = {
-        statusCode: 200,
-        on: (event, handler) => {
-          if (event === 'data') {
-            handler(Buffer.from(JSON.stringify({ apiUrl: 'https://api.anosys.ai/cc/ingest' })));
-          }
-          if (event === 'end') {
-            handler();
-          }
-        }
-      };
-      callback(res);
-      return { on: () => {} };
-    };
-    const isValid = await installer.validateApiKey('test-cc-key', 'otel');
-    assert.equal(isValid, false);
-  });
-
-  it('returns false when request fails with error', async () => {
-    require('https').get = (options, callback) => {
-      const req = {
-        on: (event, handler) => {
-          if (event === 'error') {
-            process.nextTick(() => handler(new Error('Network error')));
-          }
-        },
-        destroy: () => {}
-      };
-      return req;
-    };
-    const isValid = await installer.validateApiKey('test-err-key', 'claudecode');
-    assert.equal(isValid, false);
+  it('returns false when the request fails', async () => {
+    const saved = process.env.ANOSYS_RESOLVER_URL;
+    process.env.ANOSYS_RESOLVER_URL = 'http://127.0.0.1:9/none';
+    try {
+      assert.equal(await installer.validateApiKey('test-err-key', 'claudecode'), false);
+    } finally {
+      if (saved === undefined) delete process.env.ANOSYS_RESOLVER_URL; else process.env.ANOSYS_RESOLVER_URL = saved;
+    }
   });
 });

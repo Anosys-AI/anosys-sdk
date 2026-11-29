@@ -82,16 +82,118 @@ def test_calculate_cost_nested_cache_creation():
             "ephemeral_5m_input_tokens": 0,
         },
     })
-    # 1M cache write tokens on claude-sonnet-4-6
-    # Context > 200k => cacheWrite rate doubles: 3.75 * 2 = 7.50
-    # 1M * $7.50/M = $7.50
-    assert isinstance(cost, float) and cost > 0
+    # 1M one-hour cache writes on Sonnet 4.6 (no long-context premium on 4.6+): 2 x $3 = $6
+    assert abs(cost - 6.0) < 1e-9
 
 
-def test_calculate_cost_unknown_model_uses_fallback():
-    cost = calculate_cost("unknown-model", {"input_tokens": 1000, "output_tokens": 500})
-    assert isinstance(cost, float)
-    assert cost > 0
+def test_calculate_cost_unknown_model_is_none():
+    assert calculate_cost("unknown-model", {"input_tokens": 1000, "output_tokens": 500}) is None
+    # a new minor version does not take another model's price
+    assert calculate_cost("claude-opus-4-9", {"input_tokens": 1000}) is None
+
+
+def test_calculate_cost_current_models_and_variants():
+    usage = {"input_tokens": 100_000, "output_tokens": 1_000_000}  # under every long-context threshold
+    cases = {
+        "claude-opus-4-6": 25.5,
+        "claude-opus-4-5-20251101": 25.5,
+        "claude-opus-4-1-20250805": 76.5,
+        "claude-opus-4-20250514": 76.5,
+        "claude-opus-5-5": 20.4,
+        "claude-sonnet-4-5-20250929": 15.3,
+        "anthropic.claude-sonnet-4-5-20250929-v1:0": 15.3,
+        "us.anthropic.claude-opus-4-6-v1": 25.5,
+        "claude-sonnet-4-5@20250929": 15.3,
+        "claude-opus-4-6[1m]": 25.5,
+        "claude-sonnet-4-20250514": 15.3,
+        "claude-sonnet-5": 10.2,
+        "claude-haiku-4-5-20251001": 5.1,
+        "<synthetic>": 0.0,
+    }
+    for model, expected in cases.items():
+        assert abs(calculate_cost(model, usage) - expected) < 1e-9, model
+
+
+def test_calculate_cost_cache_ttls_priced_separately():
+    cost = calculate_cost("claude-opus-4-6", {
+        "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1_000_000,
+        "cache_creation": {"ephemeral_5m_input_tokens": 1_000_000, "ephemeral_1h_input_tokens": 1_000_000},
+    })
+    # read 0.1 x 5 + 5m write 1.25 x 5 + 1h write 2 x 5
+    assert abs(cost - (0.5 + 6.25 + 10.0)) < 1e-9
+    # a flat cache_creation_input_tokens is priced as 5-minute writes
+    flat = calculate_cost("claude-opus-4-6", {"cache_creation_input_tokens": 1_000_000, "output_tokens": 0})
+    assert abs(flat - 6.25) < 1e-9
+    # Opus 5.5 reads at 0.05x
+    assert abs(calculate_cost("claude-opus-5-5", {"cache_read_input_tokens": 1_000_000, "output_tokens": 0}) - 0.2) < 1e-9
+
+
+def test_calculate_cost_long_context_and_fast():
+    big = {"input_tokens": 300_000, "output_tokens": 1_000_000}
+    # Sonnet 4.5 above 200K: $6 in / $22.50 out; Opus 4.6 has no premium
+    assert abs(calculate_cost("claude-sonnet-4-5", big) - (1.8 + 22.5)) < 1e-9
+    assert abs(calculate_cost("claude-opus-4-6", big) - (1.5 + 25.0)) < 1e-9
+    # Haiku 5.5 above 100K
+    assert abs(calculate_cost("claude-haiku-5-5", {"input_tokens": 200_000, "output_tokens": 0}) - 0.1) < 1e-9
+    assert abs(calculate_cost("claude-haiku-5-5", {"input_tokens": 100_000, "output_tokens": 0}) - 0.01) < 1e-9
+    # fast mode
+    assert abs(calculate_cost("claude-opus-5-5", {"input_tokens": 1_000_000, "output_tokens": 0, "speed": "fast"}) - 8.0) < 1e-9
+    assert calculate_cost("claude-opus-4-6", {"input_tokens": 1, "speed": "fast"}) is None
+
+
+def test_unknown_model_sends_no_incremental_cost():
+    from anosys_sdk_claude_code.mapper import transform_record
+    rec = {"type": "assistant", "uuid": "u1", "sessionId": "s1", "timestamp": "2026-01-01T00:00:00Z",
+           "message": {"id": "m1", "role": "assistant", "model": "claude-opus-9-9",
+                       "content": [{"type": "text", "text": "hi"}],
+                       "usage": {"input_tokens": 10, "output_tokens": 5}}}
+    out = transform_record(rec, {"input": 10, "output": 5, "cache_read": 0, "cache_creation": 0, "total": 15})
+    assert out.get("cost_estimate") is None
+    assert out.get("incremental_cost") is None
+    known = transform_record(dict(rec, message=dict(rec["message"], model="claude-sonnet-4-6")),
+                             {"input": 10, "output": 5, "cache_read": 0, "cache_creation": 0, "total": 15})
+    assert abs(known["incremental_cost"] - (10 * 3 + 5 * 15) / 1e6) < 1e-12
+
+
+def test_incremental_one_hour_cache_writes_use_one_hour_rate():
+    from anosys_sdk_claude_code.mapper import transform_record
+    rec = {"type": "assistant", "uuid": "u1", "sessionId": "s1", "timestamp": "2026-01-01T00:00:00Z",
+           "message": {"id": "m1", "role": "assistant", "model": "claude-opus-4-6",
+                       "content": [{"type": "text", "text": "hi"}],
+                       "usage": {"input_tokens": 0, "output_tokens": 0, "cache_creation": {"ephemeral_1h_input_tokens": 1000}}}}
+    out = transform_record(rec, {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 1000,
+                                 "cache_creation_5m": 0, "cache_creation_1h": 1000, "total": 1000})
+    assert abs(out["incremental_cost"] - 1000 * 10 / 1e6) < 1e-12
+
+
+def test_zero_delta_record_has_zero_incremental_cost(monkeypatch):
+    from anosys_sdk_claude_code.mapper import transform_record
+    rec = {"type": "assistant", "uuid": "u2", "sessionId": "s1", "timestamp": "2026-01-01T00:00:00Z",
+           "message": {"id": "m1", "role": "assistant", "model": "claude-sonnet-4-6",
+                       "content": [{"type": "text", "text": "hi"}],
+                       "usage": {"input_tokens": 100, "output_tokens": 50}}}
+
+    def zero():
+        return {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "total": 0}
+    out = transform_record(rec, zero())
+    assert abs(out["cost_estimate"] - 0.00105) < 1e-12
+    assert out["incremental_cost"] == 0
+    assert transform_record(rec, dict(zero(), cost=0))["incremental_cost"] == 0
+    monkeypatch.setenv("ANOSYS_CLAUDE_PIXEL", "false")
+    assert transform_record(rec, zero())["cvn12"] == 0
+    unknown = dict(rec, message=dict(rec["message"], model="claude-opus-9-9"))
+    assert transform_record(unknown, zero()).get("cvn12") is None
+
+
+def test_pricing_table_matches_js_copy():
+    import pathlib
+    here = pathlib.Path(__file__).resolve()
+    py_copy = here.parents[1] / "src" / "anosys_sdk_claude_code" / "pricing.json"
+    js_copy = here.parents[3] / "js" / "claude-code" / "src" / "pricing.json"
+    if not js_copy.exists():
+        import pytest
+        pytest.skip("JS package not checked out")
+    assert py_copy.read_bytes() == js_copy.read_bytes()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -303,8 +405,8 @@ def test_update_env_removes_legacy_key():
 def test_remove_env_strips_all_managed_keys():
     settings = {"env": {
         "KEEP": "this",
-        "OTEL_EXPORTER_OTLP_ENDPOINT": "x",
-        "OTEL_EXPORTER_OTLP_HEADERS": "y",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "https://api.anosys.ai/ingestion",
+        "OTEL_EXPORTER_OTLP_HEADERS": "anosys-apikey=y",
         "OTEL_EXPORTER_OTLP_ANOSYS_APIKEY": "z",
         "ANOSYS_HOOK_APIKEY": "k",
         "ANOSYS_HOOK_ENDPOINT_URL": "old",
@@ -320,6 +422,9 @@ def test_remove_env_strips_all_managed_keys():
     assert "ANOSYS_HOOK_APIKEY" not in result["env"]
     assert "ANOSYS_HOOK_ENDPOINT_URL" not in result["env"]
     assert "ANOSYS_HOOK_API_KEY" not in result["env"]
+    # someone else's OTel destination is not ours to remove
+    theirs = remove_env({"env": {"OTEL_EXPORTER_OTLP_ENDPOINT": "x", "OTEL_EXPORTER_OTLP_HEADERS": "y"}})
+    assert theirs["env"] == {"OTEL_EXPORTER_OTLP_ENDPOINT": "x", "OTEL_EXPORTER_OTLP_HEADERS": "y"}
 
 
 def test_update_env_replaces_old_values_on_reinstall():
@@ -419,42 +524,38 @@ def test_find_all_transcripts_returns_list():
 # validate_api_key
 # ──────────────────────────────────────────────────────────────────────────────
 
-def test_validate_api_key_claudecode_success():
-    from unittest.mock import patch, MagicMock
+def test_validate_api_key_claudecode_success(monkeypatch):
     from anosys_sdk_claude_code.installer import validate_api_key
-
-    with patch("urllib.request.urlopen") as mock_urlopen:
-        mock_response = MagicMock()
-        mock_response.status = 200
-        mock_response.read.return_value = b'{"apiUrl": "https://api.anosys.ai/cc/ingest"}'
-        mock_urlopen.return_value.__enter__.return_value = mock_response
-
-        assert validate_api_key("valid-cc", "claudecode") is True
-        assert validate_api_key("valid-cc", "cc") is True
-        assert validate_api_key("valid-cc", "otel") is False
+    calls = _fake_resolver(monkeypatch, "https://api.anosys.ai/cc/ingest")
+    assert validate_api_key("valid-cc", "claudecode") is True
+    assert validate_api_key("valid-cc", "cc") is True
+    assert validate_api_key("valid-cc", "otel") is False
+    assert calls[0] == {"key": "valid-cc", "user_agent": "anosys-claude-code-installer"}
 
 
-def test_validate_api_key_otel_success():
-    from unittest.mock import patch, MagicMock
+def test_validate_api_key_otel_success(monkeypatch):
     from anosys_sdk_claude_code.installer import validate_api_key
-
-    with patch("urllib.request.urlopen") as mock_urlopen:
-        mock_response = MagicMock()
-        mock_response.status = 200
-        mock_response.read.return_value = b'{"apiUrl": "https://api.anosys.ai/t/ingest"}'
-        mock_urlopen.return_value.__enter__.return_value = mock_response
-
-        assert validate_api_key("valid-otel", "otel") is True
-        assert validate_api_key("valid-otel", "t") is True
-        assert validate_api_key("valid-otel", "claudecode") is False
+    _fake_resolver(monkeypatch, "https://api.anosys.ai/t/ingest")
+    assert validate_api_key("valid-otel", "otel") is True
+    assert validate_api_key("valid-otel", "t") is True
+    assert validate_api_key("valid-otel", "claudecode") is False
 
 
-def test_validate_api_key_failure():
-    from unittest.mock import patch
+def test_validate_api_key_failure(monkeypatch):
     from anosys_sdk_claude_code.installer import validate_api_key
+    monkeypatch.setenv("ANOSYS_RESOLVER_URL", "http://127.0.0.1:9/none")
+    assert validate_api_key("any", "claudecode") is False
 
-    with patch("urllib.request.urlopen") as mock_urlopen:
-        mock_urlopen.side_effect = Exception("Network error")
-        assert validate_api_key("any", "claudecode") is False
+
+def _fake_resolver(monkeypatch, api_url):
+    """Stand in for the console: records how the installer asked."""
+    from anosys_sdk_core import config
+    calls = []
+
+    def fake(api_key, timeout=10, user_agent=None):
+        calls.append({"key": api_key, "user_agent": user_agent})
+        return {"apiUrl": api_url}
+    monkeypatch.setattr(config, "fetch_api_key_info", fake)
+    return calls
 
 

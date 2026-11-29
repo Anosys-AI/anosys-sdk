@@ -3,8 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const https = require('https');
-const { hookCliCommand } = require('anosys-sdk-core');
+const { hookCliCommand, validateApiKeyType, checkApiKeyType } = require('anosys-sdk-core');
 
 const HOOK_COMMAND = 'anosys-codex run'; // legacy form, still recognized on uninstall
 const INGESTION_URL = 'https://api.anosys.ai/ingestion';
@@ -240,6 +239,17 @@ function updateCodexEnv({ apiKey = '', endpointUrl = INGESTION_URL, customPath }
   fs.chmodSync(filePath, 0o600);
 }
 
+/** The logs key in an existing anosys-env.sh, or ''. */
+function readCodexEnvKey(customPath) {
+  try {
+    const text = fs.readFileSync(customPath || getEnvPath(), 'utf8');
+    const m = text.match(/^\s*export\s+ANOSYS_HOOK_API_?KEY=["']?([^"'\n]*)["']?\s*$/m);
+    return m ? m[1].trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 function removeCodexEnv(customPath) {
   const filePath = customPath || getEnvPath();
   if (fs.existsSync(filePath)) {
@@ -253,37 +263,18 @@ function removeCodexEnv(customPath) {
   return false;
 }
 
-function validateApiKey(apiKey, keyType = 'cc') {
-  return new Promise(resolve => {
-    if (!apiKey) return resolve(false);
-    const encoded = encodeURIComponent(apiKey);
-    const url = `https://console.anosys.ai/api/resolveapikeys?apikey=${encoded}`;
+/**
+ * Whether the console resolves the key to an endpoint of this type (warn-only
+ * check at install). The key is sent in a POST body, not the URL; see
+ * anosys-sdk-core fetchApiKeyInfo (ANOSYS_RESOLVER_URL overrides the console).
+ */
+/** 'ok' | 'wrong-type' | 'unknown' (see anosys-sdk-core checkApiKeyType). */
+function checkApiKey(apiKey, keyType = 'cc') {
+  return checkApiKeyType(apiKey, keyType, { userAgent: 'anosys-codex-installer' });
+}
 
-    https.get(url, { headers: { 'User-Agent': 'anosys-codex-installer' }, timeout: 10000 }, res => {
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        return resolve(false);
-      }
-      let body = '';
-      res.on('data', chunk => { body += chunk; });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(body);
-          const apiUrl = parsed && parsed.apiUrl;
-          if (!apiUrl) return resolve(false);
-          const lower = String(keyType).toLowerCase();
-          if (lower === 'cc' || lower === 'claudecode' || lower === 'codex') {
-            return resolve(apiUrl.includes('/cc/'));
-          }
-          if (lower === 't' || lower === 'otel') {
-            return resolve(apiUrl.includes('/t/'));
-          }
-          return resolve(false);
-        } catch (_) {
-          resolve(false);
-        }
-      });
-    }).on('error', () => resolve(false));
-  });
+function validateApiKey(apiKey, keyType = 'cc') {
+  return validateApiKeyType(apiKey, keyType, { userAgent: 'anosys-codex-installer' });
 }
 
 // ── Codex's own OpenTelemetry export (opt-in, --otel-key) ─────────────────────
@@ -439,6 +430,7 @@ function removeCodexOtel(customPath = null) {
 }
 
 module.exports = {
+  checkApiKey,
   HOOK_COMMAND,
   HOOK_MARKERS,
   PREVIOUS_NOTIFY_FLAG,
@@ -457,6 +449,7 @@ module.exports = {
   updateCodexConfig,
   removeCodexConfig,
   updateCodexEnv,
+  readCodexEnvKey,
   removeCodexEnv,
   validateApiKey,
   OtelConfigError,

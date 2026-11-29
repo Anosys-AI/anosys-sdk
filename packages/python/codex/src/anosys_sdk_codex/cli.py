@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 
-from anosys_sdk_core.hook_cli import add_maintenance_parsers, add_privacy_parser, print_doctor
+from anosys_sdk_core.hook_cli import (
+    add_maintenance_parsers, add_privacy_parser, is_env_key_source, mask_key, print_doctor, resolve_install_api_key, vet_env_api_key,
+)
 from anosys_sdk_core.mcp_installer import add_mcp_install_flags, add_mcp_subparser, apply_install_mcp_flags
 from anosys_sdk_core.privacy import METADATA, effective_level, write_consent
 
@@ -40,6 +41,8 @@ from anosys_sdk_codex.installer import (
     update_codex_env,
     update_codex_otel,
     validate_api_key,
+    check_api_key,
+    read_codex_env_key,
 )
 
 
@@ -58,11 +61,21 @@ def cmd_install(args: argparse.Namespace) -> None:
 
     yes = getattr(args, "yes", False)
 
-    api_key = args.api_key or os.environ.get("ANOSYS_API_KEY") or os.environ.get("ANOSYS_HOOK_APIKEY") or ""
+    try:
+        api_key, key_source = resolve_install_api_key(args.api_key, getattr(args, "api_key_file", None))
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if api_key and key_source != "--api-key":
+        print(f"Using the logs API key from {key_source} ({mask_key(api_key)}).")
+    # A key from the environment (or .env) may be another integration's: check it before saving it.
+    key_checked = False
+    if api_key and is_env_key_source(key_source):
+        api_key, key_checked = vet_env_api_key(api_key, key_source, lambda k: check_api_key(k, "cc"))
     if not api_key and not yes:
         api_key = _prompt("AnoSys API key for logs (leave blank to skip): ")
 
-    if api_key:
+    if api_key and not key_checked:
         print("Validating Logs API key...")
         if not validate_api_key(api_key, "cc"):
             print("⚠️  Warning: Logs API key validation failed: key does not belong to a CC (Claude Code / Codex) pixel or is invalid.")
@@ -97,6 +110,10 @@ def cmd_install(args: argparse.Namespace) -> None:
         print(f"\nUpdating {config_path} ...")
         backup_path = backup(config_path)
         update_codex_config(path=config_path)
+        # No new key (e.g. `install --otel-key ...` alone): keep the one already installed, never wipe it.
+        kept_key = False
+        if not api_key and read_codex_env_key(env_path):
+            api_key, kept_key = read_codex_env_key(env_path), True
         update_codex_env(api_key=api_key, path=env_path)
         otel_note = None
         if otel_key:
@@ -111,9 +128,10 @@ def cmd_install(args: argparse.Namespace) -> None:
             print(f"  Backed up original settings -> {backup_path}")
         print(f"  Hook command registered in notify: {hook_command()}")
         print(f"  Ingestion URL: {INGESTION_URL}")
-        if api_key:
-            masked = ("*" * (len(api_key) - 4)) + api_key[-4:] if len(api_key) > 4 else "****"
-            print(f"  Logs API key: {masked}")
+        if kept_key:
+            print(f"  Logs API key: kept the existing key ({mask_key(api_key)})")
+        elif api_key:
+            print(f"  Logs API key: {mask_key(api_key)}")
         level, source = effective_level()
         print(f"  Collecting: {level} (from {source})")
         if otel_note:
@@ -130,7 +148,7 @@ def cmd_install(args: argparse.Namespace) -> None:
         print("Add the following to your ~/.codex/config.toml file:")
         print(f"\nnotify = {json.dumps(hook_command())}\n")
         print("And create ~/.codex/anosys-env.sh with:")
-        print(f'export ANOSYS_HOOK_APIKEY="{api_key}"')
+        print(f'export ANOSYS_HOOK_APIKEY="{"<your logs API key>" if api_key else ""}"')
         print(f'export ANOSYS_HOOK_ENDPOINT_URL="{INGESTION_URL}"')
         print("================================================================\n")
 
@@ -229,7 +247,9 @@ def main(argv: list[str] | None = None) -> None:
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     p_install = subparsers.add_parser("install", help="Install AnoSys hook into ~/.codex/config.toml")
-    p_install.add_argument("--api-key", help="AnoSys logs API key")
+    p_install.add_argument("--api-key", help="AnoSys logs API key (visible in shell history and ps; prefer --api-key-file or $ANOSYS_API_KEY)")
+    p_install.add_argument("--api-key-file", metavar="PATH",
+                           help="Read the logs API key from a file (first line). Without --api-key or this, $ANOSYS_API_KEY is used, then a prompt")
     p_install.add_argument("-y", "--yes", action="store_true", default=False, help="Automatic yes to prompts (non-interactive)")
     # Kept so old install commands still work; collection is set with `privacy`
     p_install.add_argument("--redaction", action="store_true", default=False, help=argparse.SUPPRESS)

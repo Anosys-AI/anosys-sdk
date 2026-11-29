@@ -30,6 +30,16 @@ The installer asks for a key from an AnoSys Claude Code & Codex CLI (CC) endpoin
 anosys-codex install --api-key "your-cc-endpoint-key" --auto-update --yes
 ```
 
+A key passed with `--api-key` ends up in your shell history and is visible to other users in `ps`. To keep it off the command line, read it from a file (first line) or from `ANOSYS_API_KEY`:
+
+```bash
+anosys-codex install --api-key-file ~/.config/anosys/key --auto-update --yes
+# or
+read -rs ANOSYS_API_KEY && export ANOSYS_API_KEY && anosys-codex install --auto-update --yes
+```
+
+The installer uses `--api-key`, then `--api-key-file`, then `$ANOSYS_API_KEY` (then the older `$ANOSYS_HOOK_APIKEY`), and prints only the last four characters of the key. A key taken from the environment (or, for the Python installers, a `.env` file) that the console resolves to another integration, such as an app-SDK key, is not saved; if the console cannot be reached it is saved with a warning.
+
 API-key validation warns on failure; it does not prevent installation. Verify delivery separately.
 
 ## Verify execution
@@ -71,7 +81,7 @@ Cost is estimated using available token counters and the package's pricing table
 | Variable | Purpose |
 | --- | --- |
 | ANOSYS_HOOK_APIKEY | Runtime ingestion key; also loaded from anosys-env.sh |
-| ANOSYS_API_KEY | Installer fallback for the saved ingestion key |
+| ANOSYS_API_KEY | Installer source for the saved ingestion key when --api-key and --api-key-file are absent |
 | ANOSYS_HOOK_ENDPOINT_URL | Ingestion URL override |
 | ANOSYS_DISABLE | 1 to send nothing |
 | ANOSYS_COLLECTION_LEVEL | off, metadata or full (full still needs accepted consent) |

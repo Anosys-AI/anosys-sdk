@@ -35,6 +35,16 @@ npx anosys-sdk-claude-code install \
   --otel-key "your_otel_api_key"
 ```
 
+A key passed with `--api-key` ends up in your shell history and is visible to other users in `ps`. To keep it off the command line, read it from a file (first line) or from `ANOSYS_API_KEY`:
+
+```bash
+npx anosys-sdk-claude-code install --api-key-file ~/.config/anosys/key -y
+# or
+read -rs ANOSYS_API_KEY && export ANOSYS_API_KEY && npx anosys-sdk-claude-code install -y
+```
+
+The installer uses `--api-key`, then `--api-key-file`, then `$ANOSYS_API_KEY` (then the older `$ANOSYS_HOOK_APIKEY`), and prints only the last four characters of the key. A key taken from the environment (or, for the Python installers, a `.env` file) that the console resolves to another integration, such as an app-SDK key, is not saved; if the console cannot be reached it is saved with a warning.
+
 ## CLI Commands
 
 The package provides a unified CLI to manage your hook installation safely. It modifies `~/.claude/settings.json` and creates automatic backups (`~/.claude/settings.json.{TIMESTAMP}.bak`) before any changes.
@@ -52,7 +62,7 @@ npx anosys-sdk-claude-code install
 ```
 
 ### `uninstall`
-Safely removes the AnoSys hook and related environment variables from your settings:
+Safely removes the AnoSys hook and the environment variables it added from your settings (OTel values it replaced are restored):
 ```bash
 npx anosys-sdk-claude-code uninstall
 ```
@@ -62,6 +72,15 @@ This command is executed automatically by Claude Code when a turn completes. You
 ```bash
 npx anosys-sdk-claude-code run
 ```
+
+## Claude Code OTel export (`--otel-key`)
+
+`--otel-key` also turns on Claude Code's own OpenTelemetry export (metrics, events and, in beta, traces) to AnoSys. It writes these keys to the `env` block of `~/.claude/settings.json`: `CLAUDE_CODE_ENABLE_TELEMETRY`, `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA` (traces need it), `OTEL_SERVICE_NAME`, `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_METRICS_INCLUDE_ACCOUNT_UUID=false`. Claude Code's events include your account email.
+
+- **Scope.** Since Claude Code 2.1.128, Claude Code does not pass `OTEL_*` variables on to the processes it starts (Bash tool, hooks, MCP servers, language servers), so your own OpenTelemetry-instrumented apps, tests and dev servers run from Claude Code do not export to AnoSys. Older versions do pass them on; the installer warns when it finds an older Claude Code (or cannot read its version). Update with `claude update`. `CLAUDE_CODE_*` and the hook's own `ANOSYS_*` keys are still visible to those processes.
+- **Your own collector wins.** If `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_HEADERS` already points somewhere else, the installer leaves it and does not enable the AnoSys export.
+- **Exact undo.** The values `--otel-key` replaced are recorded in `~/.claude/state/anosys_otel_env.json`. `npx anosys-sdk-claude-code install --no-otel` (or `uninstall`) puts back exactly what was there and leaves any key you changed since. Installing the hook again without `--otel-key` leaves the OTel export as it is.
+- **Trade-off.** Claude Code reads the OTLP key from `OTEL_EXPORTER_OTLP_HEADERS`, so the key is stored in `settings.json` (file mode 0600, as for the hook key). Claude Code's `otelHeadersHelper` setting could supply it from a script instead; the installer does not use it yet.
 
 ## Privacy
 
@@ -79,7 +98,7 @@ The hook reads only the session that just ended, never earlier history, and its 
 
 ## How it works
 
-When installed, this package registers a `Stop` hook in `~/.claude/settings.json` using the `{"owner": "anosys"}` tag. When Claude Code finishes a turn, the hook is invoked. It reads the transcript of the session that just ended and its subagents, incrementally maps new messages using the AnoSys schemas, estimates cost using the package's pricing table, applies the collection level, and sends the results in requests under 10 MB to your AnoSys workspace.
+When installed, this package registers a `Stop` hook in `~/.claude/settings.json` using the `{"owner": "anosys"}` tag. When Claude Code finishes a turn, the hook is invoked. It reads the transcript of the session that just ended and its subagents, incrementally maps new messages using the AnoSys schemas, estimates cost using the package's pricing table (Anthropic list prices; 5-minute and 1-hour cache writes priced separately; a model not in the table gets no cost rather than another model's price), applies the collection level, and sends the results in requests under 10 MB to your AnoSys workspace.
 
 ## Content controls
 

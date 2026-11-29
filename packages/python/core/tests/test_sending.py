@@ -32,6 +32,7 @@ def test_unresolvable_key_is_not_logged(monkeypatch, caplog):
     def boom(*a, **k):
         raise config.requests.exceptions.ConnectionError("https://resolver?apikey=SECRET-KEY")
     monkeypatch.setattr(config.requests, "get", boom)
+    monkeypatch.setattr(config.requests, "post", boom)
     with caplog.at_level(logging.ERROR):
         assert config.resolve_api_key("SECRET-KEY") == ""
     assert "SECRET-KEY" not in caplog.text

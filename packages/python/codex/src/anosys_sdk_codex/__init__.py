@@ -23,7 +23,7 @@ from anosys_sdk_core.encryption import (
 try:
     __version__ = version("anosys-codex")
 except PackageNotFoundError:
-    __version__ = "0.1.1"
+    __version__ = "0.4.0"
 
 __all__ = [
     "transform_codex_turn",

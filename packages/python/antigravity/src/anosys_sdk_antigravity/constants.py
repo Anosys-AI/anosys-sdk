@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-INTEGRATION_VERSION = "0.3.1"
+INTEGRATION_VERSION = "0.4.0"
 HARNESS_NAME = "antigravity"
 HOOK_NAME = "anosys-tracing"
 HOOK_COMMAND = "anosys-antigravity run"

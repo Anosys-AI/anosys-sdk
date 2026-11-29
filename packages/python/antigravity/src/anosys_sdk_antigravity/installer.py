@@ -147,6 +147,17 @@ def remove_hooks_config(hooks_path: Path) -> bool:
     return False
 
 
+def read_env_config_key(env_path: Path) -> str:
+    """The logs key in an existing anosys-env.json, or ""."""
+    try:
+        data = json.loads(Path(env_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("ANOSYS_HOOK_APIKEY") or data.get("ANOSYS_HOOK_API_KEY") or "").strip()
+
+
 def update_env_config(
     env_path: Path,
     api_key: str = "",
@@ -177,30 +188,15 @@ def remove_env_config(env_path: Path) -> bool:
     return False
 
 
-def validate_api_key(api_key: str, key_type: str = "cc") -> bool:
-    """Validate that the API key belongs to a CC pixel."""
-    if not api_key:
-        return False
-    try:
-        import urllib.parse
-        import urllib.request
+def check_api_key(api_key: str, key_type: str = "cc") -> str:
+    """"ok" | "wrong-type" | "unknown" (see anosys_sdk_core.config.check_api_key_type)."""
+    from anosys_sdk_core.config import check_api_key_type
+    return check_api_key_type(api_key, key_type, user_agent="anosys-antigravity-installer")
 
-        url = f"https://console.anosys.ai/api/resolveapikeys?apikey={urllib.parse.quote(api_key)}"
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "anosys-antigravity-installer"}
-        )
-        with urllib.request.urlopen(req, timeout=10) as response:
-            if response.status < 200 or response.status >= 300:
-                return False
-            data = json.loads(response.read().decode("utf-8"))
-            api_url = data.get("apiUrl")
-            if not api_url:
-                return False
-            lower = str(key_type).lower()
-            if lower in ("cc", "claudecode", "codex", "antigravity"):
-                return "/cc/" in api_url
-            if lower in ("t", "otel"):
-                return "/t/" in api_url
-            return False
-    except Exception:
-        return False
+
+def validate_api_key(api_key: str, key_type: str = "cc") -> bool:
+    """Whether the console resolves the key to an endpoint of this type (warn-only check
+    at install). The key is sent in a POST body, not the URL; see
+    anosys_sdk_core.config.fetch_api_key_info (ANOSYS_RESOLVER_URL overrides the console)."""
+    from anosys_sdk_core.config import validate_api_key_type
+    return validate_api_key_type(api_key, key_type, user_agent="anosys-antigravity-installer")

@@ -9,6 +9,24 @@
 
 # Release notes
 
+## Anosys.ai SDK 2.2.0 (unreleased)
+
+Fixes and hardening for the coding-assistant hooks. Publish `anosys-sdk-core` 2.2.0 first: the hook packages below need its new functions.
+
+- **Correct costs for current Claude models.** Opus 4.x/5.x, Sonnet 4.x/5.x, Haiku 4.5/5.5 and Fable/Mythos 5.x are priced from Anthropic's list prices, dated and Bedrock/Vertex ids included; 5-minute and 1-hour cache writes are priced separately. An unknown model gets no cost instead of Sonnet 3.5 rates, and a record with no new tokens no longer repeats the message cost.
+- **The API key stays out of URLs.** Keys are resolved with a POST (JSON body); consoles without it get the old GET once.
+- **Install without the key on the command line.** `--api-key-file <path>` or `$ANOSYS_API_KEY`; the full key is never printed. A key from the environment that belongs to another integration is not saved. Reinstalling without a key keeps the installed one.
+- **Claude Code OTel export (`--otel-key`).** Adds the traces flag, leaves your own collector alone, and `install --no-otel` / `uninstall` restore exactly what it replaced. `status` shows an OTel-only install.
+- **The npx fallback hook command is pinned** to the version that installed it.
+- **Antigravity** no longer sends token and cost fields as 0 when they are unknown.
+
+| Package | Python | JavaScript |
+| --- | --- | --- |
+| Core | `anosys-sdk-core` 2.2.0 | `anosys-sdk-core` 2.2.0 |
+| Claude Code | `anosys-claude-code` 0.5.0 | `anosys-sdk-claude-code` 0.5.0 |
+| Codex | `anosys-codex` 0.4.0 | `anosys-sdk-codex` 0.4.0 |
+| Antigravity | `anosys-antigravity` 0.4.0 | `anosys-sdk-antigravity` 0.4.0 |
+
 ## Codex 0.3.2 — November 2026
 
 `anosys-codex` 0.3.2 (Python) and `anosys-sdk-codex` 0.3.2 (JavaScript):

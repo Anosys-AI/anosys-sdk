@@ -211,6 +211,10 @@ test('installMcpClient and uninstallMcpClient manage codex TOML section cleanly 
 
 test('applyInstallMcpOptions rejects missing key without --with-skill in non-interactive mode and falls back to skill-only on blank interactive prompt', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anosys-apply-mcp-'));
+  // The developer's shell may carry an MCP key; this test is about having none.
+  const savedKeys = { ANOSYS_MCP_API_KEY: process.env.ANOSYS_MCP_API_KEY, ANOSYS_MCP_KEY: process.env.ANOSYS_MCP_KEY };
+  delete process.env.ANOSYS_MCP_API_KEY;
+  delete process.env.ANOSYS_MCP_KEY;
   try {
     await assert.rejects(
       () => applyInstallMcpOptions({ harness: 'claude-code', withMcp: true, yes: true, homeDir: home }),
@@ -230,6 +234,7 @@ test('applyInstallMcpOptions rejects missing key without --with-skill in non-int
     assert.equal(blankPromptRes.skillUpdated, true);
     assert.equal(blankPromptRes.mcpUpdated, false);
   } finally {
+    for (const [k, v] of Object.entries(savedKeys)) { if (v !== undefined) process.env[k] = v; }
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

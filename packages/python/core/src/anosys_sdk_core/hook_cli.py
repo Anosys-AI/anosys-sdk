@@ -14,7 +14,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from anosys_sdk_core.privacy import (
     FULL, LEVELS, POLICY_URL, POLICY_VERSION,
@@ -211,3 +211,65 @@ def run_hook_safely(fn, logger: Optional[logging.Logger] = None) -> None:
 
 def which(name: str) -> Optional[str]:
     return shutil.which(name)
+
+
+# ── install-time API key ──────────────────────────────────────────────────────
+
+def mask_key(key: Optional[str]) -> str:
+    """``****abcd``: never print a whole key."""
+    k = str(key or "")
+    return ("*" * (len(k) - 4)) + k[-4:] if len(k) > 4 else "****"
+
+
+def read_key_file(path: str) -> str:
+    """The first non-empty line of ``path``, trimmed. Raises ValueError with a message without the key."""
+    try:
+        text = Path(path).expanduser().read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"Cannot read --api-key-file {path}: {exc.strerror or exc}") from None
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()
+    raise ValueError(f"--api-key-file {path} is empty")
+
+
+def resolve_install_api_key(flag: Optional[str] = None, file: Optional[str] = None,
+                            env: Optional[Mapping[str, str]] = None) -> Tuple[str, Optional[str]]:
+    """The logs API key for ``install`` without it having to be on the command
+    line: --api-key, then --api-key-file, then $ANOSYS_API_KEY, then the legacy
+    $ANOSYS_HOOK_APIKEY. Returns (key, source); key is "" when none."""
+    env = os.environ if env is None else env
+    if flag and str(flag).strip():
+        return str(flag).strip(), "--api-key"
+    if file:
+        return read_key_file(file), f"--api-key-file {file}"
+    for name in ("ANOSYS_API_KEY", "ANOSYS_HOOK_APIKEY"):
+        value = env.get(name)
+        if value and str(value).strip():
+            return str(value).strip(), f"${name}"
+    return "", None
+
+
+def is_env_key_source(source: Optional[str]) -> bool:
+    """True for a key from the environment ($ANOSYS_API_KEY, $ANOSYS_HOOK_APIKEY, or .env), not a flag or file."""
+    return isinstance(source, str) and source.startswith("$")
+
+
+def vet_env_api_key(key: str, source: str, check: Callable[[str], str]) -> Tuple[str, bool]:
+    """A key picked up from the environment may belong to something else (an
+    app-SDK key in $ANOSYS_API_KEY, possibly loaded from .env). Check it before it
+    is saved: a key the console resolves to another endpoint type is not saved
+    (returns ""), one that cannot be checked (offline) is kept with a warning.
+    ``check(key)`` returns "ok" | "wrong-type" | "unknown". Returns (key, checked)."""
+    status = check(key)
+    if status == "ok":
+        print(f"✅ Logs API key from {source} is valid.")
+        return key, True
+    if status == "wrong-type":
+        print(f"⚠️  The key in {source} ({mask_key(key)}) is not a key for this integration "
+              "(the console resolves it to another endpoint type, e.g. an app-SDK key); it was NOT saved. "
+              "Pass the right one with --api-key-file or --api-key.", file=sys.stderr)
+        return "", False
+    print(f"⚠️  Could not check the key from {source} (console unreachable); saving it anyway. "
+          "Run status later to check it.", file=sys.stderr)
+    return key, True

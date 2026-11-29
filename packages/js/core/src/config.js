@@ -26,6 +26,67 @@ function createLogger(name) {
 
 const log = createLogger('core');
 
+/**
+ * Ask the console what a key is: `POST <resolver>` with the key in a JSON body
+ * (`{"apikey": ..., "type": "anosys"}`), so it stays out of URLs and access
+ * logs. A console that predates the POST answers 404/405; then the older
+ * `GET <resolver>?apikey=...` is tried once. Resolves to the JSON response
+ * (`{ apiUrl, ... }`); rejects with `HTTP <status>` or a network error, never
+ * with the key in the message.
+ */
+async function fetchApiKeyInfo(apiKey, { timeout = 10000, userAgent = null } = {}) {
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  if (userAgent) headers['User-Agent'] = userAgent;
+  const resolver = RESOLVER_URL();
+  let res = await fetch(resolver, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ apikey: apiKey, type: 'anosys' }),
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (res.status === 404 || res.status === 405) {
+    const url = new URL(resolver);
+    url.searchParams.set('apikey', apiKey);
+    const getHeaders = { Accept: 'application/json' };
+    if (userAgent) getHeaders['User-Agent'] = userAgent;
+    res = await fetch(url, { headers: getHeaders, signal: AbortSignal.timeout(timeout) });
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+const CC_TYPES = ['cc', 'claudecode', 'codex', 'antigravity'];
+const OTEL_TYPES = ['t', 'otel'];
+
+/**
+ * True when the console resolves `apiKey` to an endpoint of `type`: a CC
+ * (Claude Code / Codex / Antigravity) endpoint for cc|claudecode|codex|antigravity,
+ * an OTel endpoint for otel|t. False on any error (installers only warn).
+ */
+async function validateApiKeyType(apiKey, type, opts = {}) {
+  return (await checkApiKeyType(apiKey, type, opts)) === 'ok';
+}
+
+/**
+ * Like validateApiKeyType, but tells "the console says this is another kind of
+ * key" ('wrong-type') apart from "could not ask the console" ('unknown': network
+ * error, non-2xx, unreadable answer). 'ok' when it is a key of `type`.
+ */
+async function checkApiKeyType(apiKey, type, { timeout = 10000, userAgent = null } = {}) {
+  if (!apiKey) return 'wrong-type';
+  let data;
+  try {
+    data = await fetchApiKeyInfo(apiKey, { timeout, userAgent });
+  } catch {
+    return 'unknown';
+  }
+  const apiUrl = String((data && data.apiUrl) || '');
+  const lower = String(type).toLowerCase();
+  if (apiUrl && CC_TYPES.includes(lower) && apiUrl.includes('/cc/')) return 'ok';
+  if (apiUrl && OTEL_TYPES.includes(lower) && apiUrl.includes('/t/')) return 'ok';
+  return 'wrong-type';
+}
+
 async function resolveApiKey(apiKey = null, timeout = 10000) {
   const explicit = (process.env.ANOSYS_API_URL || '').trim();
   if (explicit) return explicit; // a self-hosted or test endpoint set on purpose
@@ -35,11 +96,7 @@ async function resolveApiKey(apiKey = null, timeout = 10000) {
     return null;
   }
   try {
-    const url = new URL(RESOLVER_URL());
-    url.searchParams.set('apikey', key);
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeout) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    const data = await fetchApiKeyInfo(key, { timeout });
     if (!data?.apiUrl) log.error('The AnoSys API key was not recognised; telemetry is disabled');
     return data?.apiUrl || null;
   } catch (e) {
@@ -48,4 +105,4 @@ async function resolveApiKey(apiKey = null, timeout = 10000) {
   }
 }
 
-module.exports = { createLogger, resolveApiKey };
+module.exports = { checkApiKeyType, createLogger, fetchApiKeyInfo, resolveApiKey, validateApiKeyType };

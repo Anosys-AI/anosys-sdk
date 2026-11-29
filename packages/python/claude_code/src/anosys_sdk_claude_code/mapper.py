@@ -9,11 +9,13 @@ import getpass
 import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from anosys_sdk_core.privacy import BASE_METADATA_FIELDS
 
-INTEGRATION_VERSION = '0.4.1'
+from .pricing import PRICING_TABLE, calculate_cost, price_tokens, resolve_rates  # noqa: F401  (calculate_cost is re-exported)
+
+INTEGRATION_VERSION = '0.5.0'
 
 OS_USER = getpass.getuser()
 
@@ -72,29 +74,8 @@ def to_unix_ms(iso_str: str) -> int:
         return int(time.time() * 1000)
 
 
-PRICING_CONFIG = {
-    'claude-3-7-sonnet-20250219': {'in': 3.0, 'out': 15.0, 'cacheWrite': 3.75, 'cacheRead': 0.30},
-    'claude-3-5-sonnet-20241022': {'in': 3.0, 'out': 15.0, 'cacheWrite': 3.75, 'cacheRead': 0.30},
-    'claude-3-opus-20240229': {'in': 15.0, 'out': 75.0, 'cacheWrite': 18.75, 'cacheRead': 1.50},
-    'claude-3-5-haiku-20241022': {'in': 1.0, 'out': 5.0, 'cacheWrite': 1.25, 'cacheRead': 0.10},
-    'claude-haiku-4-5-20251001': {'in': 1.0, 'out': 5.0, 'cacheWrite': 1.25, 'cacheRead': 0.10},
-    'claude-sonnet-4-6': {'in': 3.0, 'out': 15.0, 'cacheWrite': 3.75, 'cacheRead': 0.30},
-    '<synthetic>': {'in': 0, 'out': 0, 'cacheWrite': 0, 'cacheRead': 0},
-}
-
-
-def calculate_cost(model: str, usage: dict) -> Optional[float]:
-    if not model or not usage: return None
-    it, ot, cr = usage.get('input_tokens', 0), usage.get('output_tokens', 0), usage.get('cache_read_input_tokens', 0)
-    rc = usage.get('cache_creation')
-    if isinstance(rc, dict): cc = rc.get('ephemeral_1h_input_tokens', 0) + rc.get('ephemeral_5m_input_tokens', 0)
-    elif isinstance(rc, (int, float)): cc = rc
-    else: cc = usage.get('cache_creation_input_tokens', 0)
-    rates = PRICING_CONFIG.get(model, PRICING_CONFIG['claude-3-5-sonnet-20241022'])
-    in_r, out_r, w_r, r_r = rates['in'], rates['out'], rates['cacheWrite'], rates['cacheRead']
-    if (it+cr+cc) > 200000 and ('sonnet' in model or 'opus' in model):
-        in_r *= 2; out_r *= 1.5; w_r *= 2; r_r *= 2
-    return (it/1000000*in_r) + (ot/1000000*out_r) + (cc/1000000*w_r) + (cr/1000000*r_r)
+# Pricing (current Anthropic models, matched by family id) lives in pricing.py.
+PRICING_CONFIG = PRICING_TABLE
 
 
 def to_num(val: Any) -> Any:
@@ -399,24 +380,22 @@ def transform_record(record: dict, incremental_tokens: Any = None, context_overr
     totalTokens = it + ot + cr + cc
     costEstimate = calculate_cost(pModel, usage) if pModel is not U else None
 
-    if isinstance(incremental_tokens, dict) and not incremental_tokens.get('cost') and pModel and pModel is not U:
-        rates = PRICING_CONFIG.get(pModel, PRICING_CONFIG['claude-3-5-sonnet-20241022'])
-        in_r, out_r, w_r, r_r = rates['in'], rates['out'], rates['cacheWrite'], rates['cacheRead']
-        if (it + cr + cc) > 200000 and ('sonnet' in pModel or 'opus' in pModel):
-            in_r *= 2
-            out_r *= 1.5
-            w_r *= 2
-            r_r *= 2
-        inc_in = incremental_tokens.get('input') or 0
-        inc_out = incremental_tokens.get('output') or 0
-        inc_read = incremental_tokens.get('cache_read') or 0
-        inc_create = incremental_tokens.get('cache_creation') or 0
-        incremental_tokens['cost'] = (
-            (inc_in / 1000000 * in_r)
-            + (inc_out / 1000000 * out_r)
-            + (inc_create / 1000000 * w_r)
-            + (inc_read / 1000000 * r_r)
-        )
+    # Rates for this response. The price tier is set by the whole request's
+    # prompt size, as on the bill. None when the model has no known price.
+    turn_rates = resolve_rates(pModel, it + cr + cc, usage.get('speed')) if pModel is not U else None
+    # A model with no known price has no cost (None), rather than another model's.
+    cost_unknown = pModel is not U and bool(pModel) and turn_rates is None
+
+    if isinstance(incremental_tokens, dict) and incremental_tokens.get('cost') is None and pModel and pModel is not U:
+        has_1h = incremental_tokens.get('cache_creation_1h') is not None
+        incremental_tokens['cost'] = price_tokens(
+            turn_rates,
+            incremental_tokens.get('input') or 0,
+            incremental_tokens.get('output') or 0,
+            incremental_tokens.get('cache_read') or 0,
+            (incremental_tokens.get('cache_creation_5m') or 0) if has_1h else (incremental_tokens.get('cache_creation') or 0),
+            (incremental_tokens.get('cache_creation_1h') or 0) if has_1h else 0,
+        ) if turn_rates else None
 
     stu_vals = usage.get('server_tool_use', {}) if isinstance(usage.get('server_tool_use'), dict) else {}
     itrs = json.dumps(usage.get('iterations'), separators=(',', ':')) if 'iterations' in usage else None
@@ -515,6 +494,8 @@ def transform_record(record: dict, incremental_tokens: Any = None, context_overr
         durMs = record.get('durationMs') or record.get('totalDurationMs')
 
     inc = incremental_tokens or {}
+    # A zero-delta record (same message.id, nothing new) costs 0, not the whole message again.
+    incCost = None if cost_unknown else to_num(inc['cost'] if inc.get('cost') is not None else (costEstimate or 0))
     hasThinking = any(b.get('type') == 'thinking' for b in message.get('content', []) if isinstance(b, dict)) if isinstance(message.get('content'), list) else False
     use_claude_pixel = os.environ.get('ANOSYS_CLAUDE_PIXEL', 'true').lower() == 'true'
 
@@ -574,7 +555,7 @@ def transform_record(record: dict, incremental_tokens: Any = None, context_overr
         'incremental_input': to_num(inc.get('input', it)),
         'incremental_output': to_num(inc.get('output', ot)),
         'incremental_total': to_num(inc.get('total', totalTokens)),
-        'incremental_cost': to_num(inc.get('cost', costEstimate or 0)),
+        'incremental_cost': incCost,
         'has_thinking': hasThinking,
         'is_api_error_message': bool(record.get('isApiErrorMessage', False)),
         'is_meta': isMeta,
@@ -795,7 +776,7 @@ def transform_record(record: dict, incremental_tokens: Any = None, context_overr
             'cvn9': to_num(inc.get('input', it)),
             'cvn10': to_num(inc.get('output', ot)),
             'cvn11': to_num(inc.get('total', totalTokens)),
-            'cvn12': to_num(inc.get('cost', costEstimate or 0)),
+            'cvn12': incCost,
             'cvn13': to_num(data.get('hookCount') or record.get('hookCount') or U),
             'cvn14': to_num(data.get('maxRetries') or record.get('maxRetries') or U),
             'cvn15': to_num(data.get('retryAttempt') or record.get('retryAttempt') or U),

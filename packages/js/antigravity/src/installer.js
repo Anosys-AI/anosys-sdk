@@ -4,8 +4,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
-const http = require('http');
+const { validateApiKeyType, checkApiKeyType } = require('anosys-sdk-core');
 const {
   GLOBAL_CONFIG_DIR,
   GLOBAL_HOOKS_FILE,
@@ -124,6 +123,16 @@ function updateEnvConfig(envPath, { apiKey = '', endpointUrl = DEFAULT_INGESTION
   } catch {}
 }
 
+/** The logs key in an existing anosys-env.json, or ''. */
+function readEnvConfigKey(envPath) {
+  try {
+    const data = JSON.parse(fs.readFileSync(envPath, 'utf8'));
+    return String((data && (data.ANOSYS_HOOK_APIKEY || data.ANOSYS_HOOK_API_KEY)) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 function removeEnvConfig(envPath) {
   if (fs.existsSync(envPath)) {
     try {
@@ -136,47 +145,24 @@ function removeEnvConfig(envPath) {
   return false;
 }
 
-function validateApiKey(apiKey, keyType = 'cc') {
-  return new Promise(resolve => {
-    if (!apiKey) return resolve(false);
-    try {
-      const url = `https://console.anosys.ai/api/resolveapikeys?apikey=${encodeURIComponent(apiKey)}`;
-      const client = url.startsWith('https') ? https : http;
-      const req = client.get(url, { headers: { 'User-Agent': 'anosys-antigravity-installer' }, timeout: 10000 }, res => {
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          return resolve(false);
-        }
-        let body = '';
-        res.on('data', chunk => { body += chunk; });
-        res.on('end', () => {
-          try {
-            const data = JSON.parse(body);
-            const apiUrl = data.apiUrl || '';
-            const lower = String(keyType).toLowerCase();
-            if (['cc', 'claudecode', 'codex', 'antigravity'].includes(lower)) {
-              return resolve(apiUrl.includes('/cc/'));
-            }
-            if (['t', 'otel'].includes(lower)) {
-              return resolve(apiUrl.includes('/t/'));
-            }
-            return resolve(false);
-          } catch {
-            return resolve(false);
-          }
-        });
-      });
-      req.on('error', () => resolve(false));
-      req.on('timeout', () => {
-        req.destroy();
-        resolve(false);
-      });
-    } catch {
-      resolve(false);
-    }
-  });
+/**
+ * Whether the console resolves the key to an endpoint of this type (warn-only
+ * check at install). The key is sent in a POST body, not the URL; see
+ * anosys-sdk-core fetchApiKeyInfo (ANOSYS_RESOLVER_URL overrides the console).
+ */
+/** 'ok' | 'wrong-type' | 'unknown' (see anosys-sdk-core checkApiKeyType). */
+function checkApiKey(apiKey, keyType = 'cc') {
+  return checkApiKeyType(apiKey, keyType, { userAgent: 'anosys-antigravity-installer' });
 }
 
+function validateApiKey(apiKey, keyType = 'cc') {
+  return validateApiKeyType(apiKey, keyType, { userAgent: 'anosys-antigravity-installer' });
+}
+
+
 module.exports = {
+  checkApiKey,
+  readEnvConfigKey,
   getHooksPath,
   getEnvPath,
   loadJson,

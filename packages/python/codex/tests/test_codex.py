@@ -263,30 +263,28 @@ def test_cmd_install_non_interactive(monkeypatch, tmp_path):
     assert "test-py-key-12345" in env_file.read_text(encoding="utf-8")
 
 
-def test_validate_api_key_cc_pixel():
-    from unittest.mock import patch, MagicMock
+def test_validate_api_key_cc_pixel(monkeypatch):
     from anosys_sdk_codex.installer import validate_api_key
-
-    with patch("urllib.request.urlopen") as mock_urlopen:
-        mock_response = MagicMock()
-        mock_response.status = 200
-        mock_response.read.return_value = b'{"apiUrl": "https://api.anosys.ai/ingestion/123/cc/456"}'
-        mock_urlopen.return_value.__enter__.return_value = mock_response
-
-        assert validate_api_key("valid-cc", "cc") is True
-        assert validate_api_key("valid-cc", "codex") is True
-        assert validate_api_key("valid-cc", "otel") is False
-
-    with patch("urllib.request.urlopen") as mock_urlopen:
-        mock_response = MagicMock()
-        mock_response.status = 200
-        mock_response.read.return_value = b'{"apiUrl": "https://api.anosys.ai/ingestion/123/t/456"}'
-        mock_urlopen.return_value.__enter__.return_value = mock_response
-
-        # Key belongs to T (OTEL) pixel, so CC validation should fail
-        assert validate_api_key("t-key", "cc") is False
+    calls = _fake_resolver(monkeypatch, "https://api.anosys.ai/ingestion/123/cc/456")
+    assert validate_api_key("valid-cc", "cc") is True
+    assert validate_api_key("valid-cc", "codex") is True
+    assert validate_api_key("valid-cc", "otel") is False
+    assert calls[0]["user_agent"] == "anosys-codex-installer"
+    _fake_resolver(monkeypatch, "https://api.anosys.ai/ingestion/123/t/456")
+    # Key belongs to T (OTEL) pixel, so CC validation should fail
+    assert validate_api_key("t-key", "cc") is False
 
 
+def _fake_resolver(monkeypatch, api_url):
+    """Stand in for the console: records how the installer asked."""
+    from anosys_sdk_core import config
+    calls = []
+
+    def fake(api_key, timeout=10, user_agent=None):
+        calls.append({"key": api_key, "user_agent": user_agent})
+        return {"apiUrl": api_url}
+    monkeypatch.setattr(config, "fetch_api_key_info", fake)
+    return calls
 
 
 def test_multiline_notify_is_replaced_not_duplicated(tmp_path):
@@ -301,3 +299,63 @@ def test_multiline_notify_is_replaced_not_duplicated(tmp_path):
     assert top.count("notify =") == 1
     assert '"python3",\n' not in config.read_text()
     assert "/x/notify.py" in str(data["notify"])   # the previous notifier is chained
+
+
+def test_cmd_install_key_from_file_and_env(monkeypatch, tmp_path, capsys):
+    from unittest.mock import patch
+    from anosys_sdk_codex.cli import main
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("ANOSYS_HOOK_APIKEY", raising=False)
+    env_file = tmp_path / ".codex" / "anosys-env.sh"
+
+    monkeypatch.setenv("ANOSYS_API_KEY", "env-secret-key-9876")
+    with patch("anosys_sdk_codex.cli.validate_api_key", return_value=True), \
+            patch("anosys_sdk_codex.cli.check_api_key", return_value="ok"):
+        main(["install", "-y"])
+    assert "env-secret-key-9876" in env_file.read_text(encoding="utf-8")
+
+    key_file = tmp_path / "key.txt"
+    key_file.write_text("file-secret-key-5432\n", encoding="utf-8")
+    with patch("anosys_sdk_codex.cli.validate_api_key", return_value=True), \
+            patch("anosys_sdk_codex.cli.check_api_key", return_value="ok"):
+        main(["install", "-y", "--api-key-file", str(key_file)])
+    assert "file-secret-key-5432" in env_file.read_text(encoding="utf-8")
+    out = capsys.readouterr()
+    assert "env-secret-key-9876" not in out.out + out.err
+    assert "file-secret-key-5432" not in out.out + out.err
+
+
+def test_cmd_install_without_key_keeps_installed_key(monkeypatch, tmp_path, capsys):
+    """Review #2: reinstalling without a key must not wipe the installed one."""
+    from unittest.mock import patch
+    from anosys_sdk_codex.cli import main
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("ANOSYS_API_KEY", raising=False)
+    monkeypatch.delenv("ANOSYS_HOOK_APIKEY", raising=False)
+    with patch("anosys_sdk_codex.cli.validate_api_key", return_value=True):
+        main(["install", "--api-key", "hook-key-1234", "-y"])
+        main(["install", "-y"])
+    env_file = tmp_path / ".codex" / "anosys-env.sh"
+    assert 'ANOSYS_HOOK_APIKEY="hook-key-1234"' in env_file.read_text(encoding="utf-8")
+    assert "kept the existing key" in capsys.readouterr().out
+
+
+def test_cmd_install_wrong_type_env_key_not_saved(monkeypatch, tmp_path, capsys):
+    """Review #7: an app-SDK key in $ANOSYS_API_KEY is not saved as the hook key."""
+    from unittest.mock import patch
+    from anosys_sdk_codex.cli import main
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("ANOSYS_HOOK_APIKEY", raising=False)
+    monkeypatch.setenv("ANOSYS_API_KEY", "app-sdk-key-1234")
+    with patch("anosys_sdk_codex.cli.check_api_key", return_value="wrong-type"):
+        main(["install", "-y"])
+    assert "app-sdk-key-1234" not in (tmp_path / ".codex" / "anosys-env.sh").read_text(encoding="utf-8")
+    assert "NOT saved" in capsys.readouterr().err

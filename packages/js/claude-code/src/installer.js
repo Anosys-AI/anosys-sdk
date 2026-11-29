@@ -9,26 +9,176 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { hookCliCommandString } = require('anosys-sdk-core');
+const { hookCliCommandString, validateApiKeyType, checkApiKeyType } = require('anosys-sdk-core');
 
+// Hook keys: always ours, removed on uninstall.
 const ANOSYS_ENV_KEYS = new Set([
   'ANOSYS_HOOK_ENDPOINT_URL',
   'ANOSYS_HOOK_API_KEY',
   'ANOSYS_HOOK_APIKEY',
   'ANOSYS_CLAUDE_PIXEL',
   'ANOSYS_HOOK_DRY_RUN',
-  'CLAUDE_CODE_ENABLE_TELEMETRY',
-  'OTEL_SERVICE_NAME',
-  'OTEL_TRACES_EXPORTER',
-  'OTEL_METRICS_EXPORTER',
-  'OTEL_LOGS_EXPORTER',
-  'OTEL_EXPORTER_OTLP_PROTOCOL',
-  'OTEL_EXPORTER_OTLP_ENDPOINT',
-  'OTEL_EXPORTER_OTLP_HEADERS',
   'OTEL_EXPORTER_OTLP_ANOSYS_APIKEY', // legacy — kept for clean uninstall
-  'OTEL_METRICS_INCLUDE_ACCOUNT_UUID',
   'REDACTION', // legacy — collection is set with `anosys-sdk-claude-code privacy`
 ]);
+
+// ── Claude Code's own OTel export (--otel-key) ────────────────────────────────
+// These are generic names a user may also set for their own collector, so they
+// are written only with --otel-key, the values they replaced are recorded in
+// OTEL_STATE_PATH, and uninstall / --no-otel puts back exactly what was there.
+// Claude Code (v2.1.128 and later) does not pass OTEL_* variables to the
+// processes it starts (Bash tool, hooks, MCP servers), so these reach Claude
+// Code's exporter only. See README "Claude Code OTel export".
+
+const OTEL_INGESTION_URL = 'https://api.anosys.ai/ingestion';
+const OTEL_MIN_CLAUDE_VERSION = '2.1.128';
+const OTEL_STATE_PATH = path.join(os.homedir(), '.claude', 'state', 'anosys_otel_env.json');
+
+/** The env block --otel-key writes. Traces need the beta flag as well (Claude Code docs, monitoring-usage). */
+function otelEnv(otelApiKey) {
+  return {
+    CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+    CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
+    OTEL_SERVICE_NAME: 'claude-code',
+    OTEL_TRACES_EXPORTER: 'otlp',
+    OTEL_METRICS_EXPORTER: 'otlp',
+    OTEL_LOGS_EXPORTER: 'otlp',
+    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
+    OTEL_EXPORTER_OTLP_ENDPOINT: OTEL_INGESTION_URL,
+    OTEL_EXPORTER_OTLP_HEADERS: `anosys-apikey=${otelApiKey}`,
+    OTEL_METRICS_INCLUDE_ACCOUNT_UUID: 'false',
+  };
+}
+
+// Values older versions wrote without a state file: removed only when the export points at AnoSys.
+const LEGACY_OTEL_VALUES = {
+  CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+  OTEL_SERVICE_NAME: 'claude-code',
+  OTEL_TRACES_EXPORTER: 'otlp',
+  OTEL_METRICS_EXPORTER: 'otlp',
+  OTEL_LOGS_EXPORTER: 'otlp',
+  OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
+  OTEL_EXPORTER_OTLP_ENDPOINT: OTEL_INGESTION_URL,
+  OTEL_METRICS_INCLUDE_ACCOUNT_UUID: 'false',
+};
+
+const isAnosysOtelHeaders = (v) => typeof v === 'string' && v.startsWith('anosys-apikey=');
+
+function loadOtelState(filePath = OTEL_STATE_PATH) {
+  try {
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (data && typeof data.added === 'object' && typeof data.previous === 'object') return data;
+  } catch { /* none */ }
+  return null;
+}
+
+function saveOtelState(state, filePath = OTEL_STATE_PATH) {
+  if (!state) {
+    try { fs.unlinkSync(filePath); } catch { /* none */ }
+    return;
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(state, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  try { fs.chmodSync(filePath, 0o600); } catch { /* best effort */ }
+}
+
+/**
+ * The env key that holds someone else's OTLP destination (a collector the user
+ * set up themselves), or null. --otel-key does not take it over.
+ */
+function otelConflict(settings, state) {
+  const env = (settings && settings.env) || {};
+  const ours = (state && state.added) || {};
+  const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  if (endpoint != null && endpoint !== ours.OTEL_EXPORTER_OTLP_ENDPOINT && endpoint !== OTEL_INGESTION_URL) {
+    return 'OTEL_EXPORTER_OTLP_ENDPOINT';
+  }
+  const headers = env.OTEL_EXPORTER_OTLP_HEADERS;
+  if (headers != null && headers !== ours.OTEL_EXPORTER_OTLP_HEADERS && !isAnosysOtelHeaders(headers)) {
+    return 'OTEL_EXPORTER_OTLP_HEADERS';
+  }
+  return null;
+}
+
+/** Write the --otel-key env; returns { settings, state } with the replaced values recorded. */
+function applyOtelEnv(settings, otelApiKey, state = null) {
+  const values = otelEnv(otelApiKey);
+  const env = Object.assign({}, settings.env || {});
+  const previous = Object.assign({}, (state && state.previous) || {});
+  const added = (state && state.added) || {};
+  for (const [key, value] of Object.entries(values)) {
+    // A key we already wrote keeps the value from before our first install.
+    if (!(key in added) || env[key] !== added[key]) {
+      previous[key] = key in env ? env[key] : null;
+    }
+    env[key] = value;
+  }
+  settings.env = env;
+  return { settings, state: { version: 1, added: values, previous } };
+}
+
+/**
+ * Undo --otel-key: each key we wrote and that still holds our value goes back
+ * to what it was (or is removed). A key changed since is left alone. Without
+ * a state file (older installs) the keys are removed only when they hold the
+ * values older versions wrote and the export points at AnoSys.
+ */
+function removeOtelEnv(settings, state = null) {
+  const env = Object.assign({}, settings.env || {});
+  if (state) {
+    for (const [key, value] of Object.entries(state.added)) {
+      if (env[key] !== value) continue;
+      const prev = state.previous[key];
+      if (prev == null) delete env[key];
+      else env[key] = prev;
+    }
+  } else if (env.OTEL_EXPORTER_OTLP_ENDPOINT === OTEL_INGESTION_URL || isAnosysOtelHeaders(env.OTEL_EXPORTER_OTLP_HEADERS)) {
+    for (const [key, value] of Object.entries(LEGACY_OTEL_VALUES)) {
+      if (env[key] === value) delete env[key];
+    }
+    if (isAnosysOtelHeaders(env.OTEL_EXPORTER_OTLP_HEADERS)) delete env.OTEL_EXPORTER_OTLP_HEADERS;
+  }
+  settings.env = env;
+  return settings;
+}
+
+/** True when Claude Code's OTel export currently points at AnoSys. */
+function hasAnosysOtel(settings) {
+  const env = (settings && settings.env) || {};
+  return env.OTEL_EXPORTER_OTLP_ENDPOINT === OTEL_INGESTION_URL || isAnosysOtelHeaders(env.OTEL_EXPORTER_OTLP_HEADERS);
+}
+
+function compareVersions(a, b) {
+  const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** The installed Claude Code version (`claude --version`), or null. */
+function claudeCodeVersion(run = null) {
+  try {
+    const out = run ? run() : require('child_process').execFileSync('claude', ['--version'], {
+      encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const m = String(out).match(/(\d+\.\d+\.\d+)/);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A warning for --otel-key when Claude Code may pass OTEL_* on to the processes it starts, else null. */
+function otelInheritanceWarning(version) {
+  if (version && compareVersions(version, OTEL_MIN_CLAUDE_VERSION) >= 0) return null;
+  const which = version ? `Claude Code ${version} is older than ${OTEL_MIN_CLAUDE_VERSION}` : `Could not read the Claude Code version (need ${OTEL_MIN_CLAUDE_VERSION} or later)`;
+  return `${which}: older versions pass OTEL_* variables on to the commands, tests and servers they start, `
+    + 'so OpenTelemetry-instrumented programs run from Claude Code would also export to AnoSys. '
+    + 'Update Claude Code (claude update) to keep this export to Claude Code itself.';
+}
 
 // Markers of every Stop-hook form this package has ever written
 const HOOK_MARKERS = ['anosys-sdk-claude-code', 'anosys_sdk_claude_code'];
@@ -87,13 +237,20 @@ function updateEnv(settings, newEnv) {
   return settings;
 }
 
-function removeEnv(settings) {
+/** The hook's logs key already in settings.json (or the legacy name), or ''. */
+function existingHookKey(settings) {
+  const env = (settings && settings.env) || {};
+  return String(env.ANOSYS_HOOK_APIKEY || env.ANOSYS_HOOK_API_KEY || '').trim();
+}
+
+/** Remove the hook's keys and, for installs without an OTel state file, AnoSys OTel values. */
+function removeEnv(settings, otelState = null) {
   const env = Object.assign({}, settings.env || {});
   for (const key of ANOSYS_ENV_KEYS) {
     delete env[key];
   }
   settings.env = env;
-  return settings;
+  return removeOtelEnv(settings, otelState);
 }
 
 function isAnosysHookEntry(entry) {
@@ -173,59 +330,36 @@ function getAnosysHookCommand(settings) {
   return null;
 }
 
-async function validateApiKey(apiKey, type) {
-  if (!apiKey) return false;
-  try {
-    const url = `https://console.anosys.ai/api/resolveapikeys?apikey=${encodeURIComponent(apiKey)}`;
-    const parsed = new URL(url);
-    const https = require('https');
-    const res = await new Promise((resolve, reject) => {
-      const req = https.get(
-        {
-          hostname: parsed.hostname,
-          path: parsed.pathname + parsed.search,
-          timeout: 10000,
-        },
-        (res) => {
-          let data = '';
-          res.on('data', (chunk) => (data += chunk));
-          res.on('end', () => {
-            if (res.statusCode >= 200 && res.statusCode < 300) {
-              try {
-                resolve(JSON.parse(data));
-              } catch (e) {
-                reject(e);
-              }
-            } else {
-              reject(new Error(`HTTP ${res.statusCode}`));
-            }
-          });
-        }
-      );
-      req.on('error', reject);
-      req.on('timeout', () => {
-        req.destroy();
-        reject(new Error('Timeout'));
-      });
-    });
+/**
+ * Whether the console resolves the key to an endpoint of this type (warn-only
+ * check at install). The key is sent in a POST body, not the URL; see
+ * anosys-sdk-core fetchApiKeyInfo (ANOSYS_RESOLVER_URL overrides the console).
+ */
+/** 'ok' | 'wrong-type' | 'unknown' (see anosys-sdk-core checkApiKeyType). */
+function checkApiKey(apiKey, keyType = 'cc') {
+  return checkApiKeyType(apiKey, keyType, { userAgent: 'anosys-claude-code-installer' });
+}
 
-    const apiUrl = res.apiUrl;
-    if (!apiUrl) return false;
-
-    const lowerType = String(type).toLowerCase();
-    if (lowerType === 'claudecode' || lowerType === 'cc') {
-      return apiUrl.includes('/cc/');
-    } else if (lowerType === 'otel' || lowerType === 't') {
-      return apiUrl.includes('/t/');
-    }
-    return false;
-  } catch (err) {
-    return false;
-  }
+function validateApiKey(apiKey, keyType = 'cc') {
+  return validateApiKeyType(apiKey, keyType, { userAgent: 'anosys-claude-code-installer' });
 }
 
 module.exports = {
+  checkApiKey,
   ANOSYS_ENV_KEYS,
+  existingHookKey,
+  OTEL_INGESTION_URL,
+  OTEL_MIN_CLAUDE_VERSION,
+  OTEL_STATE_PATH,
+  otelEnv,
+  loadOtelState,
+  saveOtelState,
+  otelConflict,
+  applyOtelEnv,
+  removeOtelEnv,
+  hasAnosysOtel,
+  claudeCodeVersion,
+  otelInheritanceWarning,
   HOOK_MARKERS,
   hookCommand,
   isAnosysHookEntry,

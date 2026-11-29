@@ -257,6 +257,10 @@ test('mapper.transformAntigravityTurn fallback CV mode when not CC pixel', (t) =
   assert.equal(payload.cvb2, false);
   assert.equal(payload.cvs200, 'AntigravityHook');
   assert.ok(payload.cvs199);
+  // Token counters and cost are unknown: omitted, not sent as 0
+  for (const k of ['cvn1', 'cvn2', 'cvn3', 'cvn7', 'input_tokens', 'output_tokens', 'total_tokens', 'cost_estimate']) {
+    assert.equal(payload[k], undefined, k);
+  }
   // Native tool/token columns not duplicated
   assert.equal(payload.commands, undefined);
   assert.equal(payload.tool_count, undefined);

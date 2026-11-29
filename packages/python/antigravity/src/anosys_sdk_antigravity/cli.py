@@ -18,7 +18,9 @@ import argparse
 import os
 import sys
 
-from anosys_sdk_core.hook_cli import add_maintenance_parsers, add_privacy_parser, print_doctor
+from anosys_sdk_core.hook_cli import (
+    add_maintenance_parsers, add_privacy_parser, is_env_key_source, mask_key, print_doctor, resolve_install_api_key, vet_env_api_key,
+)
 from anosys_sdk_core.mcp_installer import add_mcp_install_flags, add_mcp_subparser, apply_install_mcp_flags
 from anosys_sdk_core.privacy import METADATA, effective_level, write_consent
 
@@ -33,11 +35,13 @@ from anosys_sdk_antigravity.installer import (
     has_anosys_hook,
     hook_command,
     load_json,
+    read_env_config_key,
     remove_env_config,
     remove_hooks_config,
     update_env_config,
     update_hooks_config,
     validate_api_key,
+    check_api_key,
 )
 
 
@@ -59,18 +63,24 @@ def cmd_install(args: argparse.Namespace) -> None:
     hooks_path = get_hooks_path(workspace=workspace)
     env_path = get_env_path(workspace=workspace)
 
-    api_key = (
-        getattr(args, "api_key_flag", None)
-        or getattr(args, "api_key", None)
-        or getattr(args, "api_key_pos", None)
-        or os.environ.get("ANOSYS_HOOK_APIKEY")
-        or os.environ.get("ANOSYS_API_KEY")
-        or ""
-    )
+    try:
+        api_key, key_source = resolve_install_api_key(
+            getattr(args, "api_key_flag", None) or getattr(args, "api_key", None) or getattr(args, "api_key_pos", None),
+            getattr(args, "api_key_file", None),
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if api_key and key_source != "--api-key":
+        print(f"Using the logs API key from {key_source} ({mask_key(api_key)}).")
+    # A key from the environment (or .env) may be another integration's: check it before saving it.
+    key_checked = False
+    if api_key and is_env_key_source(key_source):
+        api_key, key_checked = vet_env_api_key(api_key, key_source, lambda k: check_api_key(k, "cc"))
     if not api_key and not yes:
         api_key = _prompt("AnoSys API key for logs (leave blank to skip): ")
 
-    if api_key:
+    if api_key and not key_checked:
         print("Validating Logs API key...")
         if not validate_api_key(api_key, "cc"):
             print("⚠️  Warning: Logs API key validation failed: key does not belong to a CC (Claude Code / Codex / Antigravity) pixel or is invalid.")
@@ -94,15 +104,20 @@ def cmd_install(args: argparse.Namespace) -> None:
         print(f"\nUpdating {hooks_path} ...")
         backup_path = backup(hooks_path)
         update_hooks_config(hooks_path)
+        # No new key: keep the one already installed, never wipe it.
+        kept_key = False
+        if not api_key and read_env_config_key(env_path):
+            api_key, kept_key = read_env_config_key(env_path), True
         update_env_config(env_path, api_key=api_key, endpoint_url=endpoint_url)
 
         if backup_path:
             print(f"  Backed up original settings -> {backup_path}")
         print(f"  Hook '{HOOK_NAME}' registered for events: PreInvocation, Stop")
         print(f"  Ingestion URL: {endpoint_url}")
-        if api_key:
-            masked = ("*" * (len(api_key) - 4)) + api_key[-4:] if len(api_key) > 4 else "****"
-            print(f"  Logs API key: {masked}")
+        if kept_key:
+            print(f"  Logs API key: kept the existing key ({mask_key(api_key)})")
+        elif api_key:
+            print(f"  Logs API key: {mask_key(api_key)}")
         level, source = effective_level()
         print(f"  Collecting: {level} (from {source})")
         print("\n✅ Antigravity hook installed successfully.")
@@ -122,7 +137,7 @@ def cmd_install(args: argparse.Namespace) -> None:
         print(json.dumps(sample, indent=2))
         print(f"\nAnd create {env_path} with:")
         env_sample = {
-            "ANOSYS_HOOK_APIKEY": api_key,
+            "ANOSYS_HOOK_APIKEY": "<your logs API key>" if api_key else "",
             "ANOSYS_HOOK_ENDPOINT_URL": endpoint_url,
         }
         print(json.dumps(env_sample, indent=2))
@@ -220,7 +235,10 @@ def main(argv: list[str] | None = None) -> None:
     # install
     p_install = subparsers.add_parser("install", help="Install AnoSys hook into hooks.json")
     p_install.add_argument("api_key_pos", nargs="?", default=None, metavar="api_key", help="AnoSys logs API key (optional positional argument)")
-    p_install.add_argument("--api-key", dest="api_key_flag", default=None, metavar="KEY", help="AnoSys logs API key (flag)")
+    p_install.add_argument("--api-key", dest="api_key_flag", default=None, metavar="KEY",
+                           help="AnoSys logs API key (flag; visible in shell history and ps)")
+    p_install.add_argument("--api-key-file", metavar="PATH", default=None,
+                           help="Read the logs API key from a file (first line). Without a key argument or this, $ANOSYS_API_KEY is used, then a prompt")
     p_install.add_argument("-y", "--yes", action="store_true", default=False, help="Non-interactive mode")
     # Kept so old install commands still work; collection is set with `privacy`
     p_install.add_argument("--redaction", action="store_true", default=False, help=argparse.SUPPRESS)

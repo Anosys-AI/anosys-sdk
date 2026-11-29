@@ -268,6 +268,17 @@ def remove_codex_config(path: Path | None = None) -> bool:
     return True
 
 
+def read_codex_env_key(path: Path | None = None) -> str:
+    """The logs key in an existing anosys-env.sh, or ""."""
+    import re
+    try:
+        text = (path or get_env_path()).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = re.search(r"""^\s*export\s+ANOSYS_HOOK_API_?KEY=["']?([^"'\n]*)["']?\s*$""", text, re.M)
+    return m.group(1).strip() if m else ""
+
+
 def update_codex_env(
     api_key: str = "",
     endpoint_url: str = INGESTION_URL,
@@ -453,29 +464,15 @@ def remove_codex_otel(path: Path | None = None) -> bool:
     return True
 
 
-def validate_api_key(api_key: str, key_type: str = "cc") -> bool:
-    if not api_key:
-        return False
-    try:
-        import urllib.parse
-        import urllib.request
+def check_api_key(api_key: str, key_type: str = "cc") -> str:
+    """"ok" | "wrong-type" | "unknown" (see anosys_sdk_core.config.check_api_key_type)."""
+    from anosys_sdk_core.config import check_api_key_type
+    return check_api_key_type(api_key, key_type, user_agent="anosys-codex-installer")
 
-        url = f"https://console.anosys.ai/api/resolveapikeys?apikey={urllib.parse.quote(api_key)}"
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "anosys-codex-installer"}
-        )
-        with urllib.request.urlopen(req, timeout=10) as response:
-            if response.status < 200 or response.status >= 300:
-                return False
-            data = json.loads(response.read().decode("utf-8"))
-            api_url = data.get("apiUrl")
-            if not api_url:
-                return False
-            lower = str(key_type).lower()
-            if lower in ("cc", "claudecode", "codex"):
-                return "/cc/" in api_url
-            if lower in ("t", "otel"):
-                return "/t/" in api_url
-            return False
-    except Exception:
-        return False
+
+def validate_api_key(api_key: str, key_type: str = "cc") -> bool:
+    """Whether the console resolves the key to an endpoint of this type (warn-only check
+    at install). The key is sent in a POST body, not the URL; see
+    anosys_sdk_core.config.fetch_api_key_info (ANOSYS_RESOLVER_URL overrides the console)."""
+    from anosys_sdk_core.config import validate_api_key_type
+    return validate_api_key_type(api_key, key_type, user_agent="anosys-codex-installer")

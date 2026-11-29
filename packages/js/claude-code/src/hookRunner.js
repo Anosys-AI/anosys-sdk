@@ -488,18 +488,20 @@ async function main(options = {}) {
           // cache_creation may be a nested object or a flat int
           const ccRaw = usage.cache_creation;
           let currCacheCreation;
+          let curr5m;
+          let curr1h;
           if (ccRaw && typeof ccRaw === 'object') {
-            currCacheCreation = parseFloat(
-              (ccRaw.ephemeral_1h_input_tokens || 0) +
-              (ccRaw.ephemeral_5m_input_tokens || 0)
-            );
+            curr5m = parseFloat(ccRaw.ephemeral_5m_input_tokens || 0);
+            curr1h = parseFloat(ccRaw.ephemeral_1h_input_tokens || 0);
+            currCacheCreation = curr5m + curr1h;
           } else if (typeof ccRaw === 'number') {
             currCacheCreation = parseFloat(ccRaw);
           } else {
             currCacheCreation = parseFloat(usage.cache_creation_input_tokens || 0);
           }
+          if (curr5m === undefined) { curr5m = currCacheCreation; curr1h = 0.0; } // no TTL split: 5-minute writes
 
-          const prev = maxTokensById[msgId] || { input: 0.0, output: 0.0, cache_read: 0.0, cache_creation: 0.0 };
+          const prev = maxTokensById[msgId] || { input: 0.0, output: 0.0, cache_read: 0.0, cache_creation: 0.0, cache_creation_5m: 0.0, cache_creation_1h: 0.0 };
 
           // Only count the increase
           const deltaIn = currIn - prev.input;
@@ -512,6 +514,8 @@ async function main(options = {}) {
             output: Math.max(prev.output, currOut),
             cache_read: Math.max(prev.cache_read, currCacheRead),
             cache_creation: Math.max(prev.cache_creation, currCacheCreation),
+            cache_creation_5m: Math.max(prev.cache_creation_5m || 0, curr5m),
+            cache_creation_1h: Math.max(prev.cache_creation_1h || 0, curr1h),
           };
 
           incremental = {
@@ -519,6 +523,8 @@ async function main(options = {}) {
             output: deltaOut,
             cache_read: deltaCacheRead,
             cache_creation: deltaCacheCreation,
+            cache_creation_5m: curr5m - (prev.cache_creation_5m || 0),
+            cache_creation_1h: curr1h - (prev.cache_creation_1h || 0),
             total: deltaIn + deltaOut + deltaCacheRead + deltaCacheCreation,
           };
         }

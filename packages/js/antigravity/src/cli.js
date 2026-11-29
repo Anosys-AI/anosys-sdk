@@ -8,9 +8,15 @@ const {
   METADATA,
   applyInstallMcpOptions,
   cmdPrivacy,
+  argValueError,
   cmdPurge,
+  missingArgValue,
   effectiveLevel,
+  isEnvKeySource,
+  maskKey,
   parseMcpCliArgs,
+  resolveInstallApiKey,
+  vetEnvApiKey,
   printDoctor,
   promptHidden,
   runMcpSubcommand,
@@ -28,10 +34,12 @@ const {
   backup,
   hasAnosysHook,
   updateHooksConfig,
+  readEnvConfigKey,
   removeHooksConfig,
   updateEnvConfig,
   removeEnvConfig,
   validateApiKey,
+  checkApiKey,
 } = require('./installer');
 
 function promptUser(query) {
@@ -59,6 +67,10 @@ function parseArgs(argv) {
       args.workspace = true;
     } else if (a === '--api-key') {
       args.apiKey = argv[++i];
+    } else if (a === '--api-key-file') {
+      args.apiKeyFile = argv[++i];
+    } else if (a.startsWith('--api-key-file=')) {
+      args.apiKeyFile = a.slice('--api-key-file='.length);
     } else if (a === '--endpoint-url') {
       args.endpointUrl = argv[++i];
     } else if (a === '--with-mcp' || a === '--with-skill' || a === '--skill-only' || a === '--no-skill') {
@@ -68,7 +80,7 @@ function parseArgs(argv) {
     } else if (a.startsWith('--mcp-key=') || a.startsWith('--mcp-url=')) {
       // parsed via mcpOpts below
     } else if (a.startsWith('--api-key=')) {
-      args.apiKey = a.split('=')[1];
+      args.apiKey = a.slice('--api-key='.length);
     } else if (a.startsWith('--endpoint-url=')) {
       args.endpointUrl = a.split('=')[1];
     } else if (a === '-h' || a === '--help' || a === 'help') {
@@ -78,10 +90,16 @@ function parseArgs(argv) {
     }
   }
   args.mcpOpts = parseMcpCliArgs(argv);
+  args.rawArgv = argv;
   return args;
 }
 
 async function cmdInstall(args) {
+  const missing = missingArgValue(args.rawArgv || [], ['--api-key', '--api-key-file']);
+  if (missing) {
+    process.exitCode = argValueError('anosys-antigravity install', missing);
+    return;
+  }
   console.log('\nAnoSys Google Antigravity Hook Installer (JavaScript)');
   console.log('='.repeat(48));
 
@@ -90,16 +108,29 @@ async function cmdInstall(args) {
   const hooksPath = getHooksPath(workspace);
   const envPath = getEnvPath(workspace);
 
-  let apiKey = args.apiKey
-    || (args._[1] && !args._[1].startsWith('-') ? args._[1] : null)
-    || process.env.ANOSYS_HOOK_APIKEY
-    || process.env.ANOSYS_API_KEY
-    || '';
+  let apiKey;
+  let keySource;
+  try {
+    ({ key: apiKey, source: keySource } = resolveInstallApiKey({
+      flag: args.apiKey || (args._[1] && !args._[1].startsWith('-') ? args._[1] : null),
+      file: args.apiKeyFile,
+    }));
+  } catch (e) {
+    console.error(`Error: ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (apiKey && keySource !== '--api-key') console.log(`Using the logs API key from ${keySource} (${maskKey(apiKey)}).`);
+  // A key from the environment may be another integration's: check it before saving it.
+  let keyChecked = false;
+  if (apiKey && isEnvKeySource(keySource)) {
+    ({ key: apiKey, checked: keyChecked } = await vetEnvApiKey({ key: apiKey, source: keySource, check: (k) => checkApiKey(k, 'cc') }));
+  }
   if (!apiKey && !yes) {
     apiKey = await promptUser('AnoSys API key for logs (leave blank to skip): ');
   }
 
-  if (apiKey) {
+  if (apiKey && !keyChecked) {
     console.log('Validating Logs API key...');
     const isValid = await validateApiKey(apiKey, 'cc');
     if (!isValid) {
@@ -125,6 +156,12 @@ async function cmdInstall(args) {
     console.log(`\nUpdating ${hooksPath} ...`);
     const backupPath = backup(hooksPath);
     updateHooksConfig(hooksPath, HOOK_COMMAND);
+    // No new key: keep the one already installed, never wipe it.
+    let keptKey = false;
+    if (!apiKey && readEnvConfigKey(envPath)) {
+      apiKey = readEnvConfigKey(envPath);
+      keptKey = true;
+    }
     updateEnvConfig(envPath, { apiKey, endpointUrl });
 
     if (backupPath) {
@@ -132,8 +169,10 @@ async function cmdInstall(args) {
     }
     console.log(`  Hook '${HOOK_NAME}' registered for events: PreInvocation, Stop`);
     console.log(`  Ingestion URL: ${endpointUrl}`);
-    if (apiKey) {
-      const masked = apiKey.length > 4 ? '*'.repeat(apiKey.length - 4) + apiKey.slice(-4) : '****';
+    if (keptKey) {
+      console.log(`  Logs API key: kept the existing key (${maskKey(apiKey)})`);
+    } else if (apiKey) {
+      const masked = maskKey(apiKey);
       console.log(`  Logs API key: ${masked}`);
     }
     const { level, source } = effectiveLevel();
@@ -159,7 +198,7 @@ async function cmdInstall(args) {
     console.log(JSON.stringify(sample, null, 2));
     console.log(`\nAnd create ${envPath} with:`);
     const envSample = {
-      ANOSYS_HOOK_APIKEY: apiKey,
+      ANOSYS_HOOK_APIKEY: apiKey ? '<your logs API key>' : '',
       ANOSYS_HOOK_ENDPOINT_URL: endpointUrl,
     };
     console.log(JSON.stringify(envSample, null, 2));
@@ -244,7 +283,9 @@ Arguments:
   api_key               AnoSys logs API key (optional positional argument)
 
 Options:
-  --api-key <key>       AnoSys logs API key (flag)
+  --api-key <key>       AnoSys logs API key (flag; visible in shell history and ps)
+  --api-key-file <path> Read the logs API key from a file (first line)
+                        Without a key argument or file, $ANOSYS_API_KEY is used, then a prompt
   -y, --yes             Automatic yes to prompts (non-interactive mode)
   --workspace           Target workspace .agents/hooks.json
   --endpoint-url <url>  Custom ingestion endpoint URL

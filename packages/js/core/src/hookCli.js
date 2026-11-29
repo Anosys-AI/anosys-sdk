@@ -167,6 +167,104 @@ async function runHookSafely(fn, writeLog = null) {
   }
 }
 
+// ── install-time API key ──────────────────────────────────────────────────────
+
+/** `****abcd`: never print a whole key. */
+function maskKey(key) {
+  const k = String(key || '');
+  return k.length > 4 ? '*'.repeat(k.length - 4) + k.slice(-4) : '****';
+}
+
+/** Read a key from a file: the first non-empty line, trimmed. Throws with a message without the key. */
+function readKeyFile(file) {
+  let text;
+  // A leading ~ is expanded, as Python's Path.expanduser() does (`--api-key-file=~/...`).
+  const resolved = (file === '~' || String(file).startsWith('~/') || String(file).startsWith(`~${path.sep}`))
+    ? path.join(require('node:os').homedir(), String(file).slice(1))
+    : file;
+  try {
+    text = fs.readFileSync(resolved, 'utf8');
+  } catch (e) {
+    throw new Error(`Cannot read --api-key-file ${file}: ${e.code || e.message}`);
+  }
+  const line = text.split(/\r?\n/).map(l => l.trim()).find(Boolean);
+  if (!line) throw new Error(`--api-key-file ${file} is empty`);
+  return line;
+}
+
+/**
+ * The logs API key for `install`, without it having to be on the command
+ * line: --api-key, then --api-key-file, then $ANOSYS_API_KEY, then the
+ * legacy $ANOSYS_HOOK_APIKEY. Returns { key, source } (key '' when none).
+ */
+function resolveInstallApiKey({ flag = null, file = null, env = process.env } = {}) {
+  if (flag && String(flag).trim()) return { key: String(flag).trim(), source: '--api-key' };
+  if (file) return { key: readKeyFile(file), source: `--api-key-file ${file}` };
+  for (const name of ['ANOSYS_API_KEY', 'ANOSYS_HOOK_APIKEY']) {
+    const v = env[name];
+    if (v && String(v).trim()) return { key: String(v).trim(), source: `$${name}` };
+  }
+  return { key: '', source: null };
+}
+
+/**
+ * The first of `names` given without a value (last on the line, or followed by
+ * another option), or null. Python's argparse rejects these; so do the JS CLIs.
+ */
+function missingArgValue(argv, names) {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (!names.includes(argv[i])) continue;
+    const next = argv[i + 1];
+    if (next === undefined || (String(next).startsWith('-') && next !== '-')) return argv[i];
+  }
+  return null;
+}
+
+/** Print the argparse-style error for a flag without its value and return exit code 2. */
+function argValueError(prog, name) {
+  console.error(`${prog}: error: argument ${name}: expected one argument`);
+  return 2;
+}
+
+/** True for a key that came from the environment ($ANOSYS_API_KEY, $ANOSYS_HOOK_APIKEY), not a flag or file. */
+function isEnvKeySource(source) {
+  return typeof source === 'string' && source.startsWith('$');
+}
+
+/**
+ * A key picked up from the environment may belong to something else (an
+ * app-SDK key in $ANOSYS_API_KEY). Check it before it is saved: a key the
+ * console resolves to another endpoint type is not saved (returns key ''),
+ * one that cannot be checked (offline) is kept with a warning.
+ * `check(key)` resolves to 'ok' | 'wrong-type' | 'unknown'.
+ * Returns { key, checked } — checked is true when the key was validated as ok.
+ */
+async function vetEnvApiKey({ key, source, check, log = console.log, warn = console.warn }) {
+  const status = await check(key);
+  if (status === 'ok') {
+    log(`✅ Logs API key from ${source} is valid.`);
+    return { key, checked: true };
+  }
+  if (status === 'wrong-type') {
+    warn(`⚠️  The key in ${source} (${maskKey(key)}) is not a key for this integration `
+      + '(the console resolves it to another endpoint type, e.g. an app-SDK key); it was NOT saved. '
+      + 'Pass the right one with --api-key-file or --api-key.');
+    return { key: '', checked: false };
+  }
+  warn(`⚠️  Could not check the key from ${source} (console unreachable); saving it anyway. `
+    + 'Run status later to check it.');
+  return { key, checked: true };
+}
+
+/** The value after `name` in argv (`--name value` or `--name=value`), or null. */
+function argValue(argv, name) {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === name && argv[i + 1] !== undefined) return argv[i + 1];
+    if (String(argv[i]).startsWith(`${name}=`)) return argv[i].slice(name.length + 1);
+  }
+  return null;
+}
+
 // ── hook command ──────────────────────────────────────────────────────────────
 
 function _inNpxCache(file) {
@@ -189,17 +287,39 @@ function _onPath(binName) {
 }
 
 /**
+ * The version of `packageName` that contains `cliPath`: the nearest
+ * package.json above the CLI whose name matches. Null when none is found.
+ */
+function _packageVersion(cliPath, packageName) {
+  let dir = path.dirname(cliPath);
+  for (let i = 0; i < 6; i += 1) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      if (pkg && pkg.name === packageName && typeof pkg.version === 'string' && pkg.version) return pkg.version;
+    } catch { /* no package.json here */ }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/**
  * The argv a coding tool runs for the hook: this Node and the CLI by absolute
  * path. When the installer itself runs from the npx cache (`npx <pkg> install`),
- * that path is temporary, so use the installed bin on PATH, or else `npx -y <pkg>`.
+ * that path is temporary, so use the installed bin on PATH, or else
+ * `npx -y <pkg>@<version>` pinned to the version that did the install, so a
+ * hook never pulls whatever version is newest on npm at the time of a turn.
  */
-function hookCliCommand({ cliPath, binName, packageName }) {
+function hookCliCommand({ cliPath, binName, packageName, packageVersion }) {
   if (!_inNpxCache(cliPath)) return [process.execPath, cliPath, 'run'];
   const bin = _onPath(binName);
   if (bin) return [bin, 'run'];
-  process.stderr.write(`AnoSys: ${packageName} is not installed globally; the hook will run it with npx `
-    + `(install it with \`npm i -g ${packageName}\` for faster hooks).\n`);
-  return ['npx', '-y', packageName, 'run'];
+  const version = packageVersion || _packageVersion(cliPath, packageName);
+  const spec = version ? `${packageName}@${version}` : packageName;
+  process.stderr.write(`AnoSys: ${packageName} is not installed globally; the hook will run ${spec} with npx `
+    + `(install it with \`npm i -g ${packageName}\` for faster hooks, then run install again).\n`);
+  return ['npx', '-y', spec, 'run'];
 }
 
 /** The same command as one shell string, each part quoted. */
@@ -208,6 +328,14 @@ function hookCliCommandString(opts) {
 }
 
 module.exports = {
+  isEnvKeySource,
+  vetEnvApiKey,
+  argValue,
+  argValueError,
+  missingArgValue,
+  maskKey,
+  readKeyFile,
+  resolveInstallApiKey,
   hookCliCommand,
   hookCliCommandString,
   runHookSafely,

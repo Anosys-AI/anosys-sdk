@@ -351,13 +351,18 @@ async def main():
                     c_read = float(usage.get('cache_read_input_tokens', 0))
                     cc_raw = usage.get('cache_creation')
                     if isinstance(cc_raw, dict):
-                        c_create = float(cc_raw.get('ephemeral_1h_input_tokens', 0) + cc_raw.get('ephemeral_5m_input_tokens', 0))
-                    elif isinstance(cc_raw, (int, float)):
-                        c_create = float(cc_raw)
+                        c_5m = float(cc_raw.get('ephemeral_5m_input_tokens', 0) or 0)
+                        c_1h = float(cc_raw.get('ephemeral_1h_input_tokens', 0) or 0)
+                        c_create = c_5m + c_1h
                     else:
-                        c_create = float(usage.get('cache_creation_input_tokens', 0))
+                        if isinstance(cc_raw, (int, float)):
+                            c_create = float(cc_raw)
+                        else:
+                            c_create = float(usage.get('cache_creation_input_tokens', 0))
+                        c_5m, c_1h = c_create, 0.0  # no TTL split: 5-minute writes
 
-                    prev = max_tokens_by_id.get(msg_id, {'input': 0.0, 'output': 0.0, 'cache_read': 0.0, 'cache_creation': 0.0})
+                    prev = max_tokens_by_id.get(msg_id, {'input': 0.0, 'output': 0.0, 'cache_read': 0.0, 'cache_creation': 0.0,
+                                                         'cache_creation_5m': 0.0, 'cache_creation_1h': 0.0})
                     delta_in = c_in - prev['input']
                     delta_out = c_out - prev['output']
                     delta_read = c_read - prev['cache_read']
@@ -366,11 +371,15 @@ async def main():
                         'input': max(prev['input'], c_in),
                         'output': max(prev['output'], c_out),
                         'cache_read': max(prev['cache_read'], c_read),
-                        'cache_creation': max(prev['cache_creation'], c_create)
+                        'cache_creation': max(prev['cache_creation'], c_create),
+                        'cache_creation_5m': max(prev.get('cache_creation_5m', 0.0), c_5m),
+                        'cache_creation_1h': max(prev.get('cache_creation_1h', 0.0), c_1h),
                     }
                     incremental = {
                         'input': delta_in, 'output': delta_out,
                         'cache_read': delta_read, 'cache_creation': delta_create,
+                        'cache_creation_5m': c_5m - prev.get('cache_creation_5m', 0.0),
+                        'cache_creation_1h': c_1h - prev.get('cache_creation_1h', 0.0),
                         'total': delta_in + delta_out + delta_read + delta_create
                     }
 

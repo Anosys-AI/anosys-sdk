@@ -282,48 +282,145 @@ test('cmdInstall runs non-interactively with -y and --api-key', async () => {
   }
 });
 
+test('cmdInstall takes the key from $ANOSYS_API_KEY or --api-key-file and does not print it', async () => {
+  const { cmdInstall } = require('../src/cli');
+  const installer = require('../src/installer');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-cli-key-'));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, ANOSYS_API_KEY: process.env.ANOSYS_API_KEY, ANOSYS_HOOK_APIKEY: process.env.ANOSYS_HOOK_APIKEY };
+  const origValidate = installer.validateApiKey;
+  const log = console.log;
+  let out = '';
+  process.env.HOME = tmpDir;
+  process.env.USERPROFILE = tmpDir;
+  delete process.env.ANOSYS_HOOK_APIKEY;
+  saved.ANOSYS_RESOLVER_URL = process.env.ANOSYS_RESOLVER_URL;
+  process.env.ANOSYS_RESOLVER_URL = 'http://127.0.0.1:9/none';
+  console.log = (...a) => { out += a.join(' ') + '\n'; };
+  try {
+    process.env.ANOSYS_API_KEY = 'env-secret-key-9876';
+    await cmdInstall(['install', '-y']);
+    const envFile = path.join(tmpDir, '.codex', 'anosys-env.sh');
+    assert.ok(fs.readFileSync(envFile, 'utf8').includes('env-secret-key-9876'));
+    const keyFile = path.join(tmpDir, 'key.txt');
+    fs.writeFileSync(keyFile, 'file-secret-key-5432\n', { mode: 0o600 });
+    await cmdInstall(['install', '-y', '--api-key-file', keyFile]);
+    assert.ok(fs.readFileSync(envFile, 'utf8').includes('file-secret-key-5432'));
+    assert.ok(!out.includes('env-secret-key-9876'));
+    assert.ok(!out.includes('file-secret-key-5432'));
+  } finally {
+    console.log = log;
+    installer.validateApiKey = origValidate;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
+// A local resolver: the key must arrive in a POST body, never in the URL.
+async function withResolver(apiUrl, fn) {
+  const http = require('http');
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, ua: req.headers['user-agent'], body });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ apiUrl }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const saved = process.env.ANOSYS_RESOLVER_URL;
+  process.env.ANOSYS_RESOLVER_URL = `http://127.0.0.1:${server.address().port}/api/resolveapikeys`;
+  try {
+    return await fn(seen);
+  } finally {
+    if (saved === undefined) delete process.env.ANOSYS_RESOLVER_URL; else process.env.ANOSYS_RESOLVER_URL = saved;
+    await new Promise((r) => server.close(r));
+  }
+}
+
+test('cmdInstall without a key keeps the installed key', async () => {
+  const { cmdInstall } = require('../src/cli');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-cli-keep-'));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, ANOSYS_API_KEY: process.env.ANOSYS_API_KEY,
+    ANOSYS_HOOK_APIKEY: process.env.ANOSYS_HOOK_APIKEY, ANOSYS_RESOLVER_URL: process.env.ANOSYS_RESOLVER_URL, CODEX_HOME: process.env.CODEX_HOME };
+  const log = console.log;
+  let out = '';
+  Object.assign(process.env, { HOME: tmpDir, USERPROFILE: tmpDir, ANOSYS_RESOLVER_URL: 'http://127.0.0.1:9/none' });
+  for (const k of ['ANOSYS_API_KEY', 'ANOSYS_HOOK_APIKEY', 'CODEX_HOME']) delete process.env[k];
+  console.log = (...a) => { out += a.join(' ') + '\n'; };
+  try {
+    await cmdInstall(['install', '--api-key', 'hook-key-1234', '-y']);
+    await cmdInstall(['install', '-y']);
+    const envFile = path.join(tmpDir, '.codex', 'anosys-env.sh');
+    assert.ok(fs.readFileSync(envFile, 'utf8').includes('ANOSYS_HOOK_APIKEY="hook-key-1234"'));
+    assert.match(out, /kept the existing key/);
+  } finally {
+    console.log = log;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('cmdInstall fails fast on a flag without its value', async () => {
+  const { cmdInstall } = require('../src/cli');
+  const err = console.error;
+  let out = '';
+  console.error = (...a) => { out += a.join(' '); };
+  const savedCode = process.exitCode;
+  try {
+    await cmdInstall(['install', '-y', '--api-key']);
+    assert.equal(process.exitCode, 2);
+    assert.match(out, /argument --api-key: expected one argument/);
+  } finally {
+    console.error = err;
+    process.exitCode = savedCode;
+  }
+});
+
+test('cmdInstall does not save a wrong-type key from $ANOSYS_API_KEY', async () => {
+  const { cmdInstall } = require('../src/cli');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-cli-guard-'));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, ANOSYS_API_KEY: process.env.ANOSYS_API_KEY,
+    ANOSYS_HOOK_APIKEY: process.env.ANOSYS_HOOK_APIKEY, ANOSYS_RESOLVER_URL: process.env.ANOSYS_RESOLVER_URL, CODEX_HOME: process.env.CODEX_HOME };
+  const warn = console.warn;
+  const log = console.log;
+  let out = '';
+  console.warn = (...a) => { out += a.join(' ') + '\n'; };
+  console.log = () => {};
+  try {
+    await withResolver('https://api.anosys.ai/ingestion/1/g/2', async () => {
+      Object.assign(process.env, { HOME: tmpDir, USERPROFILE: tmpDir, ANOSYS_API_KEY: 'app-sdk-key-1234' });
+      delete process.env.ANOSYS_HOOK_APIKEY;
+      delete process.env.CODEX_HOME;
+      await cmdInstall(['install', '-y']);
+    });
+    const envFile = path.join(tmpDir, '.codex', 'anosys-env.sh');
+    assert.ok(!fs.readFileSync(envFile, 'utf8').includes('app-sdk-key-1234'));
+    assert.match(out, /NOT saved/);
+  } finally {
+    console.warn = warn;
+    console.log = log;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('validateApiKey returns true for CC pixel and false for non-CC pixel', async () => {
   const { validateApiKey } = require('../src/installer');
-  const https = require('https');
-  const origGet = https.get;
-
-  try {
-    // Mock CC pixel response
-    https.get = (url, opts, cb) => {
-      const callback = typeof opts === 'function' ? opts : cb;
-      const res = {
-        statusCode: 200,
-        on: (ev, handler) => {
-          if (ev === 'data') handler(JSON.stringify({ apiUrl: 'https://api.anosys.ai/ingestion/123/cc/456' }));
-          if (ev === 'end') handler();
-        }
-      };
-      callback(res);
-      return { on: () => { } };
-    };
-
-    const isCc = await validateApiKey('cc-key', 'cc');
-    assert.equal(isCc, true);
-
-    // Mock T (OTEL) pixel response
-    https.get = (url, opts, cb) => {
-      const callback = typeof opts === 'function' ? opts : cb;
-      const res = {
-        statusCode: 200,
-        on: (ev, handler) => {
-          if (ev === 'data') handler(JSON.stringify({ apiUrl: 'https://api.anosys.ai/ingestion/123/t/456' }));
-          if (ev === 'end') handler();
-        }
-      };
-      callback(res);
-      return { on: () => { } };
-    };
-
-    const isT = await validateApiKey('t-key', 'cc');
-    assert.equal(isT, false);
-  } finally {
-    https.get = origGet;
-  }
+  await withResolver('https://api.anosys.ai/ingestion/1/cc/2', async (seen) => {
+    assert.equal(await validateApiKey('valid-cc', 'cc'), true);
+    assert.equal(await validateApiKey('valid-cc', 'codex'), true);
+    assert.equal(await validateApiKey('valid-cc', 'otel'), false);
+    assert.equal(seen[0].method, 'POST');
+    assert.equal(seen[0].ua, 'anosys-codex-installer');
+    assert.ok(!seen[0].url.includes('?'));
+  });
+  await withResolver('https://api.anosys.ai/ingestion/1/t/2', async () => {
+    assert.equal(await validateApiKey('t-key', 'cc'), false);
+    assert.equal(await validateApiKey('t-key', 'otel'), true);
+  });
 });
 
 

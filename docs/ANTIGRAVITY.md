@@ -86,6 +86,6 @@ The server is registered in `~/.gemini/config/mcp_config.json` (as `serverUrl`) 
 
 ## Data coverage and limitations
 
-The integration captures prompts, responses, available reasoning blocks, tool input/output, IDE context when present, settings changes, and execution duration. Token counters are not exposed in the hook inputs and transcripts handled by version 0.1.0. Emitted zero token fields mean **unavailable**, not zero consumption. Token spend and cost cannot be inferred from those fields.
+The integration captures prompts, responses, available reasoning blocks, tool input/output, IDE context when present, settings changes, and execution duration. Token counters are not exposed in the hook inputs and transcripts handled by version 0.1.0. Token and cost fields are left out of each record rather than sent as 0, so token spend and cost are not inferred from them.
 
 By default only metadata is sent; full content needs `anosys-antigravity privacy full` and acceptance of the [data-collection policy](../PRIVACY.md). Content fields are encrypted when ANOSYS_ENCRYPTION_KEY is set. Read [content controls](DATA_CONTROLS.md) and the [Antigravity variables reference](ANTIGRAVITY_VARIABLES.md) before collecting sensitive data.

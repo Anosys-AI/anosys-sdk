@@ -27,11 +27,21 @@ For a non-interactive setup:
 anosys-antigravity install --api-key "your-cc-endpoint-key" --yes
 ```
 
+A key passed with `--api-key` ends up in your shell history and is visible to other users in `ps`. To keep it off the command line, read it from a file (first line) or from `ANOSYS_API_KEY`:
+
+```bash
+anosys-antigravity install --api-key-file ~/.config/anosys/key --yes
+# or
+read -rs ANOSYS_API_KEY && export ANOSYS_API_KEY && anosys-antigravity install --yes
+```
+
+The installer uses `--api-key`, then `--api-key-file`, then `$ANOSYS_API_KEY` (then the older `$ANOSYS_HOOK_APIKEY`), and prints only the last four characters of the key. A key taken from the environment (or, for the Python installers, a `.env` file) that the console resolves to another integration, such as an app-SDK key, is not saved; if the console cannot be reached it is saved with a warning.
+
 Use an AnoSys Claude Code & Codex CLI (CC) endpoint key. Add --workspace for a project-specific configuration. Ensure the Python environment's anosys-antigravity executable is available to the Antigravity process after setup.
 
 ## Coverage
 
-The runner reads Antigravity PreInvocation and Stop events and the local transcript. It does not receive token counters; zero token fields mean unavailable. It does not estimate token spend or model cost.
+The runner reads Antigravity PreInvocation and Stop events and the local transcript. Antigravity hooks carry no token counters, so token and cost fields are left out of each record (not sent as 0). It does not estimate token spend or model cost.
 
 ## Privacy
 

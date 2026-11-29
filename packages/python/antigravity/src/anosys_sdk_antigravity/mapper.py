@@ -44,7 +44,7 @@ METADATA_FIELDS = BASE_METADATA_FIELDS | {
     "llm_step_count", "fully_idle", "execution_num", "workspace_paths",
     "cvs1", "cvs2", "cvs6", "cvs9", "cvs12", "cvs13", "cvs16", "cvs17", "cvs18", "cvs19",
     "cvs32", "cvs33", "cvs71", "cvs72", "cvs93",
-    "cvn1", "cvn2", "cvn3", "cvn6", "cvn7", "cvn8", "cvn25", "cvn26", "cvn27", "cvn28", "cvn39", "cvn41",
+    "cvn6", "cvn8", "cvn25", "cvn26", "cvn27", "cvn28", "cvn39", "cvn41",
     "cvb1", "cvb2", "cvb3",
 }
 
@@ -333,11 +333,9 @@ def transform_antigravity_turn(
             "cvs90": commands_str,
             "cvs91": written_paths_str,
             "cvs93": workspace_paths_str,
-            "cvn1": 0,
-            "cvn2": 0,
-            "cvn3": 0,
+            # Antigravity hooks carry no token counters or cost: the token (cvn1-3) and
+            # cost (cvn7) columns are left out rather than sent as 0.
             "cvn6": duration_ms,
-            "cvn7": 0.0,
             "cvn8": execution_num if isinstance(execution_num, (int, float)) else None,
             "cvn25": turn.get("cursor_line"),
             "cvn26": len(turn.get("llm_steps") or []),

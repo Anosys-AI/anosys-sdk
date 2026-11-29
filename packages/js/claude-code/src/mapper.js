@@ -66,69 +66,11 @@ function toUnixMs(isoStr) {
   }
 }
 
-// Pricing based on Anthropic rates (USD per 1M tokens)
-// Tiered by total prompt size (including cache): <= 200K vs > 200K
-const PRICING_CONFIG = {
-  'claude-3-7-sonnet-20250219': { in: 3.0, out: 15.0, cacheWrite: 3.75, cacheRead: 0.30 },
-  'claude-3-5-sonnet-20241022': { in: 3.0, out: 15.0, cacheWrite: 3.75, cacheRead: 0.30 },
-  'claude-3-opus-20240229': { in: 15.0, out: 75.0, cacheWrite: 18.75, cacheRead: 1.50 },
-  'claude-3-5-haiku-20241022': { in: 1.0, out: 5.0, cacheWrite: 1.25, cacheRead: 0.10 },
-  'claude-haiku-4-5-20251001': { in: 1.0, out: 5.0, cacheWrite: 1.25, cacheRead: 0.10 },
-  'claude-sonnet-4-6': { in: 3.0, out: 15.0, cacheWrite: 3.75, cacheRead: 0.30 },
-  '<synthetic>': { in: 0, out: 0, cacheWrite: 0, cacheRead: 0 },
-};
-
-/**
- * Calculate the total cost of a turn based on model and usage segments.
- * @param {string|null} model
- * @param {object} usage
- * @returns {number|null}
- */
-function calculateCost(model, usage) {
-  if (!model || !usage) return null;
-
-  const inputTokens = usage.input_tokens || 0;
-  const outputTokens = usage.output_tokens || 0;
-  const cacheRead = usage.cache_read_input_tokens || 0;
-
-  let cacheCreation = 0;
-  const rawCreation = usage.cache_creation;
-  if (rawCreation && typeof rawCreation === 'object') {
-    cacheCreation =
-      (rawCreation.ephemeral_1h_input_tokens || 0) +
-      (rawCreation.ephemeral_5m_input_tokens || 0);
-  } else if (typeof rawCreation === 'number') {
-    cacheCreation = rawCreation;
-  } else {
-    cacheCreation = usage.cache_creation_input_tokens || 0;
-  }
-
-  // Threshold for tiered pricing (200k tokens)
-  const isLargeContext = (inputTokens + cacheRead + cacheCreation) > 200000;
-  const rates = PRICING_CONFIG[model] || PRICING_CONFIG['claude-3-5-sonnet-20241022'];
-
-  let inRate = rates.in;
-  let outRate = rates.out;
-  let writeRate = rates.cacheWrite;
-  let readRate = rates.cacheRead;
-
-  // 2x/1.5x Premium for large context segments
-  if (isLargeContext && (model.includes('sonnet') || model.includes('opus'))) {
-    inRate *= 2;
-    outRate *= 1.5;
-    writeRate *= 2;
-    readRate *= 2;
-  }
-
-  // Disjoint Sum Logic
-  const totalCost =
-    (inputTokens / 1000000 * inRate) +
-    (outputTokens / 1000000 * outRate) +
-    (cacheCreation / 1000000 * writeRate) +
-    (cacheRead / 1000000 * readRate);
-
-  return totalCost;
-}
+// Pricing (current Anthropic models, matched by family id) lives in pricing.js.
+const {
+  PRICING_TABLE, calculateCost, resolveRates, priceTokens,
+} = require('./pricing');
+const PRICING_CONFIG = PRICING_TABLE;
 
 /**
  * Map an internal Claude Code transcript record to the target endpoint schema (AnoSys DB).
@@ -691,32 +633,25 @@ function transformRecord(record, incrementalTokens = null, contextOverrides = nu
   const totalTokens = inputTokens + outputTokens + cacheRead + cacheCreation;
   const costEstimate = calculateCost(primaryModel, tokenUsage);
 
+  // Rates for this response. The price tier is set by the whole request's
+  // prompt size, as on the bill. Null when the model has no known price.
+  const turnRates = primaryModel ? resolveRates(primaryModel, {
+    promptTokens: inputTokens + cacheRead + cacheCreation,
+    speed: tokenUsage.speed || null,
+  }) : null;
+  // A model with no known price has no cost (null), rather than another model's.
+  const costUnknown = Boolean(primaryModel) && !turnRates;
+
   // Accurate incremental metrics (deduplicated across stages of a turn)
-  if (incrementalTokens && !incrementalTokens.cost && primaryModel) {
-    const rates = PRICING_CONFIG[primaryModel] || PRICING_CONFIG['claude-3-5-sonnet-20241022'];
-    const isLargeContext = (inputTokens + cacheRead + cacheCreation) > 200000;
-    let inRate = rates.in;
-    let outRate = rates.out;
-    let writeRate = rates.cacheWrite;
-    let readRate = rates.cacheRead;
-    if (isLargeContext && (primaryModel.includes('sonnet') || primaryModel.includes('opus'))) {
-      inRate *= 2;
-      outRate *= 1.5;
-      writeRate *= 2;
-      readRate *= 2;
-    }
-
-    const incInput = incrementalTokens.input || 0;
-    const incOutput = incrementalTokens.output || 0;
-    const incRead = incrementalTokens.cache_read || 0;
-    const incCreation = incrementalTokens.cache_creation || 0;
-
-    // Disjoint Sum Logic
-    incrementalTokens.cost =
-      (incInput / 1000000 * inRate) +
-      (incOutput / 1000000 * outRate) +
-      (incCreation / 1000000 * writeRate) +
-      (incRead / 1000000 * readRate);
+  if (incrementalTokens && incrementalTokens.cost == null && primaryModel) {
+    const has1h = incrementalTokens.cache_creation_1h != null;
+    incrementalTokens.cost = turnRates ? priceTokens(turnRates, {
+      input: incrementalTokens.input || 0,
+      output: incrementalTokens.output || 0,
+      cacheRead: incrementalTokens.cache_read || 0,
+      cacheWrite5m: has1h ? (incrementalTokens.cache_creation_5m || 0) : (incrementalTokens.cache_creation || 0),
+      cacheWrite1h: has1h ? (incrementalTokens.cache_creation_1h || 0) : 0,
+    }) : null;
   }
 
   // Timestamps
@@ -918,7 +853,9 @@ function transformRecord(record, incrementalTokens = null, contextOverrides = nu
   const incInput = (incrementalTokens ? (incrementalTokens.input != null ? incrementalTokens.input : inputTokens) : inputTokens);
   const incOutput = (incrementalTokens ? (incrementalTokens.output != null ? incrementalTokens.output : outputTokens) : outputTokens);
   const incTotal = (incrementalTokens ? (incrementalTokens.total != null ? incrementalTokens.total : totalTokens) : totalTokens);
-  const incCost = (incrementalTokens ? (incrementalTokens.cost || (costEstimate || 0.0)) : (costEstimate || 0.0));
+  const incCost = costUnknown ? null
+    // `!= null`, not `||`: a zero-delta record (same message.id, nothing new) costs 0, not the whole message again.
+    : ((incrementalTokens && incrementalTokens.cost != null) ? incrementalTokens.cost : (costEstimate ?? 0.0));
   const incCacheRead = (incrementalTokens ? (incrementalTokens.cache_read != null ? incrementalTokens.cache_read : cacheRead) : cacheRead);
   const incCacheCreation = (incrementalTokens ? (incrementalTokens.cache_creation != null ? incrementalTokens.cache_creation : cacheCreation) : cacheCreation);
 
@@ -985,7 +922,7 @@ function transformRecord(record, incrementalTokens = null, contextOverrides = nu
       incremental_input: parseFloat(incInput),
       incremental_output: parseFloat(incOutput),
       incremental_total: parseFloat(incTotal),
-      incremental_cost: parseFloat(incCost),
+      incremental_cost: incCost == null ? null : parseFloat(incCost),
       has_thinking: hasThinking,
       is_api_error_message: record.isApiErrorMessage || false,
       is_meta: isMeta,
@@ -1208,7 +1145,7 @@ function transformRecord(record, incrementalTokens = null, contextOverrides = nu
       cvn9: incrementalTokens ? incrementalTokens.input : inputTokens,
       cvn10: incrementalTokens ? incrementalTokens.output : outputTokens,
       cvn11: incrementalTokens ? incrementalTokens.total : totalTokens,
-      cvn12: incrementalTokens ? incrementalTokens.cost : costEstimate,
+      cvn12: incCost,
       cvn13: hookCount,
       cvn14: maxRetries,
       cvn15: retryAttempt,

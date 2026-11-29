@@ -4,7 +4,8 @@ Unit tests for anosys-antigravity package.
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+
+import pytest
 
 
 from anosys_sdk_antigravity.constants import HOOK_NAME, INTEGRATION_VERSION
@@ -29,6 +30,20 @@ from anosys_sdk_antigravity.transcript import (
     iso_to_ms,
     parse_transcript,
 )
+
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(monkeypatch, tmp_path):
+    """Install tests must never touch the real ~/.gemini: the MCP
+    step of `install` follows $ANOSYS_MCP_API_KEY / $ANOSYS_MCP_KEY and $HOME."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for var in ("ANOSYS_MCP_API_KEY", "ANOSYS_MCP_KEY", "ANOSYS_API_KEY", "ANOSYS_HOOK_APIKEY"):
+        monkeypatch.delenv(var, raising=False)
+    return home
 
 
 def test_iso_to_ms():
@@ -347,6 +362,9 @@ def test_transform_antigravity_turn_fallback_cv(monkeypatch):
     assert payload["cvs200"] == "AntigravityHook"
     assert "kubectl apply" in payload["cvs90"]
     assert "cvs199" in payload
+    # Token counters and cost are unknown: omitted, not sent as 0
+    for k in ("cvn1", "cvn2", "cvn3", "cvn7", "input_tokens", "output_tokens", "total_tokens", "cost_estimate"):
+        assert k not in payload, k
     # In fallback CV mode, native tool/token columns are not duplicated
     assert "commands" not in payload
     assert "tool_count" not in payload
@@ -417,16 +435,24 @@ def test_hook_runner_state(tmp_path: Path, monkeypatch):
     assert len(reloaded["processed_turns"]) == 3
 
 
-def test_validate_api_key_mock():
-    mock_resp = MagicMock()
-    mock_resp.status = 200
-    mock_resp.read.return_value = json.dumps({"apiUrl": "https://api.anosys.ai/cc/ingestion"}).encode("utf-8")
-    mock_resp.__enter__.return_value = mock_resp
+def test_validate_api_key_mock(monkeypatch):
+    calls = _fake_resolver(monkeypatch, "https://api.anosys.ai/cc/ingestion")
+    assert validate_api_key("valid_key", "cc") is True
+    assert validate_api_key("valid_key", "antigravity") is True
+    assert validate_api_key("valid_key", "otel") is False
+    assert calls[0]["user_agent"] == "anosys-antigravity-installer"
 
-    with patch("urllib.request.urlopen", return_value=mock_resp):
-        assert validate_api_key("valid_key", "cc") is True
-        assert validate_api_key("valid_key", "antigravity") is True
-        assert validate_api_key("valid_key", "otel") is False
+
+def _fake_resolver(monkeypatch, api_url):
+    """Stand in for the console: records how the installer asked."""
+    from anosys_sdk_core import config
+    calls = []
+
+    def fake(api_key, timeout=10, user_agent=None):
+        calls.append({"key": api_key, "user_agent": user_agent})
+        return {"apiUrl": api_url}
+    monkeypatch.setattr(config, "fetch_api_key_info", fake)
+    return calls
 
 
 def test_cli_install_with_api_key_flag(tmp_path: Path, monkeypatch):
@@ -463,3 +489,60 @@ def test_cli_install_with_api_key_positional(tmp_path: Path, monkeypatch):
     assert env_file.is_file()
     env_data = json.loads(env_file.read_text(encoding="utf-8"))
     assert env_data["ANOSYS_HOOK_APIKEY"] == "my-positional-key"
+
+
+def test_cli_install_key_from_env_and_file(tmp_path: Path, monkeypatch, capsys):
+    from anosys_sdk_antigravity.cli import main
+
+    hooks_file = tmp_path / "hooks.json"
+    env_file = tmp_path / "anosys-env.json"
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.get_hooks_path", lambda workspace=False: hooks_file)
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.get_env_path", lambda workspace=False: env_file)
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.validate_api_key", lambda key, t: True)
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.check_api_key", lambda key, t: "ok")
+    monkeypatch.delenv("ANOSYS_HOOK_APIKEY", raising=False)
+
+    monkeypatch.setenv("ANOSYS_API_KEY", "env-secret-key-9876")
+    main(["install", "-y"])
+    assert json.loads(env_file.read_text(encoding="utf-8"))["ANOSYS_HOOK_APIKEY"] == "env-secret-key-9876"
+
+    key_file = tmp_path / "key.txt"
+    key_file.write_text("file-secret-key-5432\n", encoding="utf-8")
+    main(["install", "-y", "--api-key-file", str(key_file)])
+    assert json.loads(env_file.read_text(encoding="utf-8"))["ANOSYS_HOOK_APIKEY"] == "file-secret-key-5432"
+    out = capsys.readouterr()
+    assert "env-secret-key-9876" not in out.out + out.err
+    assert "file-secret-key-5432" not in out.out + out.err
+
+
+def test_cli_reinstall_without_key_keeps_installed_key(tmp_path: Path, monkeypatch, capsys):
+    """Review #2: reinstalling without a key must not wipe the installed one."""
+    from anosys_sdk_antigravity.cli import main
+
+    hooks_file = tmp_path / "hooks.json"
+    env_file = tmp_path / "anosys-env.json"
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.get_hooks_path", lambda workspace=False: hooks_file)
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.get_env_path", lambda workspace=False: env_file)
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.validate_api_key", lambda key, t: True)
+    monkeypatch.delenv("ANOSYS_API_KEY", raising=False)
+    monkeypatch.delenv("ANOSYS_HOOK_APIKEY", raising=False)
+
+    main(["install", "--api-key", "hook-key-1234", "-y"])
+    main(["install", "-y"])
+    assert json.loads(env_file.read_text(encoding="utf-8"))["ANOSYS_HOOK_APIKEY"] == "hook-key-1234"
+    assert "kept the existing key" in capsys.readouterr().out
+
+
+def test_cli_install_wrong_type_env_key_not_saved(tmp_path: Path, monkeypatch, capsys):
+    """Review #7: an app-SDK key in $ANOSYS_API_KEY is not saved as the hook key."""
+    from anosys_sdk_antigravity.cli import main
+
+    hooks_file = tmp_path / "hooks.json"
+    env_file = tmp_path / "anosys-env.json"
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.get_hooks_path", lambda workspace=False: hooks_file)
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.get_env_path", lambda workspace=False: env_file)
+    monkeypatch.setattr("anosys_sdk_antigravity.cli.check_api_key", lambda key, t: "wrong-type")
+    monkeypatch.setenv("ANOSYS_API_KEY", "app-sdk-key-1234")
+    main(["install", "-y"])
+    assert json.loads(env_file.read_text(encoding="utf-8"))["ANOSYS_HOOK_APIKEY"] == ""
+    assert "NOT saved" in capsys.readouterr().err
