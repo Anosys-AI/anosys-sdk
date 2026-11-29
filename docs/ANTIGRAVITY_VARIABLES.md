@@ -204,23 +204,23 @@ This table describes all named variables emitted in the descriptive JSON payload
 
 ---
 
-## 6. Comparison: Arize AX vs. AnoSys SDK on Antigravity
+## 6. What the AnoSys Antigravity hook captures
 
-| Feature / Metric | Arize AX Coding Harness Tracing | AnoSys SDK (`anosys-antigravity`) |
-| :--- | :--- | :--- |
-| **Ingestion Protocol** | OpenTelemetry OTLP / OpenInference | AnoSys Dual-Schema (Named JSON + CC Physical Columns) |
-| **Pixel Validation** | None (generic OTLP endpoint) | Strict CC Pixel validation (`validate_api_key`) |
-| **Hooks Registered** | `PreInvocation`, `Stop` | `PreInvocation`, `Stop` |
-| **Transcript Parsing** | `transcript_full.jsonl` / `transcript.jsonl` | `transcript_full.jsonl` / `transcript.jsonl` |
-| **User Prompt Extraction** | Strips metadata & settings changes | Strips metadata & settings changes |
-| **Active Document & Cursor** | ❌ Ignored | ✅ Extracted (`cvs70`, `cvs71`, `cvn25`) |
-| **Settings Changes** | ❌ Partial (model name only) | ✅ Full text captured (`cvs75`) + model name (`cvs9`) |
-| **Thinking / Reasoning** | ✅ Captured in `llm.reasoning` | ✅ Captured in `has_thinking` (`cvb2`) + raw (`cvs199`) |
-| **Commands Executed** | ❌ Truncated in tool description | ✅ Structured array in `commands` (`cvs90`) |
-| **Files Written / Edited** | ❌ Truncated in tool description | ✅ Structured array in `written_paths` (`cvs91`) |
-| **Files Viewed & Searched**| ❌ Truncated in tool description | ✅ Structured arrays in `cvs76` and `cvs77` |
-| **Subagents Tracked** | ❌ Generic tool span | ✅ Structured subagent extraction in `cvs78` |
-| **Tool Execution Durations**| ✅ Captured per tool span | ✅ Captured per tool + cumulative `tool_duration_ms` (`cvn39`) |
-| **Offline Delivery Queue** | ❌ Spans dropped on network failure | ✅ Persistent `pending_records.jsonl` with automatic retry |
-| **Dual Language Support** | Python only | Python & JavaScript / Node.js |
-| **Global & Workspace Hooks**| `~/.gemini/config/hooks.json` only | `~/.gemini/config/hooks.json` + `.agents/hooks.json` |
+| Feature | AnoSys SDK (`anosys-antigravity`) |
+| :--- | :--- |
+| **Ingestion Protocol** | AnoSys Dual-Schema (Named JSON + CC Physical Columns) |
+| **Pixel Validation** | Strict CC Pixel validation (`validate_api_key`) |
+| **Hooks Registered** | `PreInvocation`, `Stop` |
+| **Transcript Parsing** | `transcript_full.jsonl` / `transcript.jsonl` |
+| **User Prompt Extraction** | Strips metadata & settings changes |
+| **Active Document & Cursor** | ✅ Extracted (`cvs70`, `cvs71`, `cvn25`) |
+| **Settings Changes** | ✅ Full text captured (`cvs75`) + model name (`cvs9`) |
+| **Thinking / Reasoning** | ✅ Captured in `has_thinking` (`cvb2`) + raw (`cvs199`) |
+| **Commands Executed** | ✅ Structured array in `commands` (`cvs90`) |
+| **Files Written / Edited** | ✅ Structured array in `written_paths` (`cvs91`) |
+| **Files Viewed & Searched** | ✅ Structured arrays in `cvs76` and `cvs77` |
+| **Subagents Tracked** | ✅ Structured subagent extraction in `cvs78` |
+| **Tool Execution Durations** | ✅ Captured per tool + cumulative `tool_duration_ms` (`cvn39`) |
+| **Offline Delivery Queue** | ✅ Persistent `pending_records.jsonl` with automatic retry |
+| **Dual Language Support** | Python & JavaScript / Node.js |
+| **Global & Workspace Hooks** | `~/.gemini/config/hooks.json` + `.agents/hooks.json` |

@@ -41,14 +41,14 @@ def test_iso_to_ms():
 def test_extract_user_request():
     content = (
         "<USER_REQUEST>\n"
-        "check how arize add logs tracing and implement similar for us\n"
+        "check how the logs tracing works and add it for us\n"
         "</USER_REQUEST>\n"
         "<ADDITIONAL_METADATA>\n"
         "The current local time is: 2026-09-21T19:57:09+03:00.\n"
         "</ADDITIONAL_METADATA>"
     )
     req = extract_user_request(content)
-    assert req == "check how arize add logs tracing and implement similar for us"
+    assert req == "check how the logs tracing works and add it for us"
 
     # Fallback when tag is missing
     fallback = extract_user_request("Direct user prompt without tags")
