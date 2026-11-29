@@ -1,4 +1,4 @@
-import { trace, SpanStatusCode } from '@opentelemetry/api';
+import { metrics, trace, SpanStatusCode } from '@opentelemetry/api';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { BatchSpanProcessor, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { OpenAIInstrumentation } from '@opentelemetry/instrumentation-openai';
@@ -258,6 +258,7 @@ export function setupTracing(apiUrl, useBatchProcessor = false, getUserContext =
     _instrumentation = new OpenAIInstrumentation({ enrichTokens: true, captureMessageContent });
     _instrumentation.setLoggerProvider(new BridgeLoggerProvider());
     _instrumentation.setTracerProvider(provider);
+    _instrumentation.setMeterProvider(metrics.getMeterProvider());
     _instrumentation.enable();
   } else {
     _instrumentation.setConfig({ enrichTokens: true, captureMessageContent });

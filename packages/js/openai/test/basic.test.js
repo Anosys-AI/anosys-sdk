@@ -44,6 +44,87 @@ describe('hooks.extractSpanInfo', () => {
     assert.equal(result.otel_record_type, 'AnoSys Trace');
     assert.equal(result.otel_name, 'test-span');
   });
+
+  it('derives gen_ai.usage.total_tokens from input + output when omitted', () => {
+    const result = extractSpanInfo({
+      name: 'openai.chat',
+      context: { trace_id: 'abc', span_id: 'def' },
+      attributes: {
+        'gen_ai.usage.input_tokens': 112,
+        'gen_ai.usage.output_tokens': 102,
+      },
+      status: { status_code: 'OK' },
+    });
+    assert.equal(result.gen_ai_usage_input_tokens, 112);
+    assert.equal(result.gen_ai_usage_output_tokens, 102);
+    assert.equal(result.gen_ai_usage_total_tokens, 214);
+  });
+
+  it('infers provider from server.address and system from model on OpenRouter', () => {
+    const result = extractSpanInfo({
+      name: 'chat anthropic/claude-haiku-4.5',
+      context: { trace_id: 'abc', span_id: 'def' },
+      attributes: {
+        'gen_ai.system': 'openai',
+        'gen_ai.request.model': 'anthropic/claude-haiku-4.5',
+        'server.address': 'openrouter.ai',
+      },
+      status: { status_code: 'OK' },
+    });
+    assert.equal(result.cvs14, 'openrouter.ai');
+    assert.equal(result.gen_ai_provider_name, 'openrouter');
+    assert.equal(result.gen_ai_system, 'anthropic');
+    assert.equal(result.cvs200, 'OpenRouterTelemetry');
+  });
+
+  it('uses generic OpenAICompatibleTelemetry for custom endpoints', () => {
+    const result = extractSpanInfo({
+      name: 'chat meta-llama/llama-3.3-70b',
+      context: { trace_id: 'abc', span_id: 'def' },
+      attributes: {
+        'gen_ai.system': 'openai',
+        'gen_ai.request.model': 'meta-llama/llama-3.3-70b',
+        'server.address': 'vllm.internal',
+      },
+      status: { status_code: 'OK' },
+    });
+    assert.equal(result.gen_ai_provider_name, 'openai');
+    assert.equal(result.gen_ai_system, 'meta');
+    assert.equal(result.cvs200, 'OpenAICompatibleTelemetry');
+  });
+
+  it('keeps openai provider and system for standard OpenAI calls', () => {
+    const result = extractSpanInfo({
+      name: 'chat gpt-4o',
+      context: { trace_id: 'abc', span_id: 'def' },
+      attributes: {
+        'gen_ai.system': 'openai',
+        'gen_ai.request.model': 'gpt-4o',
+        'server.address': 'api.openai.com',
+      },
+      status: { status_code: 'OK' },
+    });
+    assert.equal(result.gen_ai_provider_name, 'openai');
+    assert.equal(result.gen_ai_system, 'openai');
+    assert.equal(result.cvs200, 'openAI_Traces');
+  });
+
+  it('keeps scalar input/output tokens when .cache_read or .reasoning sub-attributes exist', () => {
+    const result = extractSpanInfo({
+      name: 'openai.chat',
+      context: { trace_id: 'abc', span_id: 'def' },
+      attributes: {
+        'gen_ai.usage.input_tokens': 94,
+        'gen_ai.usage.input_tokens.cache_read': 64,
+        'gen_ai.usage.output_tokens': 43,
+        'gen_ai.usage.output_tokens.reasoning': 0,
+      },
+      status: { status_code: 'OK' },
+    });
+    assert.equal(result.gen_ai_usage_input_tokens, 94);
+    assert.equal(result.gen_ai_usage_output_tokens, 43);
+    assert.equal(result.gen_ai_usage_total_tokens, 137);
+  });
 });
 
 describe('decorators.anosysLogger', () => {

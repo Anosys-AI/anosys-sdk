@@ -6,12 +6,136 @@ into the format expected by the AnoSys API.
 """
 
 import json
+import re
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from anosys_sdk_core.util.json import dig, set_nested, to_str_or_none
 from anosys_sdk_core.util.batching import assign, reassign
 from anosys_sdk_openai.mapping import OPENAI_KEY_MAPPING, OPENAI_STARTING_INDICES
+
+_HOST_PROVIDERS = {
+    "api.openai.com": "openai",
+    "openrouter.ai": "openrouter",
+    "api.anthropic.com": "anthropic",
+    "generativelanguage.googleapis.com": "google",
+    "api.deepseek.com": "deepseek",
+    "api.mistral.ai": "mistralai",
+    "api.x.ai": "xai",
+    "api.groq.com": "groq",
+    "api.together.ai": "together",
+    "api.fireworks.ai": "fireworks",
+    "api.perplexity.ai": "perplexity",
+    "ollama.com": "ollama",
+    "ai-gateway.vercel.sh": "vercel",
+}
+
+_PROVIDER_DEFAULT_HOSTS = {v: k for k, v in _HOST_PROVIDERS.items() if k != "api.minimax.chat" and not k.startswith("dashscope-")}
+
+_HOST_SUFFIXES = (
+    (".openai.azure.com", "azure"),
+    (".openai.azure.us", "azure"),
+    (".services.ai.azure.com", "azure"),
+    (".cognitiveservices.azure.com", "azure"),
+    ("-aiplatform.googleapis.com", "vertexai"),
+    (".cloud.databricks.com", "databricks"),
+    (".gcp.databricks.com", "databricks"),
+    (".azuredatabricks.net", "databricks"),
+)
+
+_MODEL_VENDOR_ALIASES = {"meta-llama": "meta", "x-ai": "xai", "mistral": "mistralai"}
+_BARE_MODEL_PREFIXES = (
+    ("claude-", "anthropic"),
+    ("gemini-", "google"),
+    ("deepseek-", "deepseek"),
+    ("grok-", "xai"),
+    ("mistral-", "mistralai"),
+    ("mixtral-", "mistralai"),
+    ("codestral-", "mistralai"),
+)
+
+
+def _provider_from_host(host: Optional[str]) -> Optional[str]:
+    if not isinstance(host, str) or not host:
+        return None
+    clean = host.strip().lower().rstrip(".")
+    if clean in _HOST_PROVIDERS:
+        return _HOST_PROVIDERS[clean]
+    for suffix, provider in _HOST_SUFFIXES:
+        if clean.endswith(suffix):
+            return provider
+    return None
+
+
+def _system_from_model(model: Optional[str]) -> Optional[str]:
+    if not isinstance(model, str) or not model:
+        return None
+    clean = model.strip().lower()
+    if "/" in clean:
+        prefix = clean.split("/", 1)[0]
+        if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", prefix):
+            return _MODEL_VENDOR_ALIASES.get(prefix, prefix)
+    for prefix, sys_name in _BARE_MODEL_PREFIXES:
+        if clean.startswith(prefix):
+            return sys_name
+    return None
+
+
+def _resolve_provider_and_system(
+    raw_provider: Optional[str],
+    raw_system: Optional[str],
+    server_address: Optional[str],
+    model_name: Optional[str],
+) -> Tuple[str, str]:
+    """Derive accurate ``gen_ai.provider.name`` (gateway/host) and ``gen_ai.system``
+    (model family) when an OpenAI-compatible client routes to OpenRouter, DeepSeek, etc."""
+    host_provider = _provider_from_host(server_address)
+    if raw_provider and str(raw_provider).lower() != "openai":
+        provider = str(raw_provider)
+    else:
+        provider = host_provider or raw_provider or raw_system or "openai"
+
+    model_system = _system_from_model(model_name)
+    if raw_system and str(raw_system).lower() != "openai":
+        system = str(raw_system)
+    elif model_system:
+        system = model_system
+    elif str(provider).lower() != "openai":
+        system = str(provider)
+    else:
+        system = raw_system or "openai"
+    return str(provider), str(system)
+
+
+_PROVIDER_SOURCE_TAGS = {
+    "openrouter": "OpenRouterTelemetry",
+    "anthropic": "AnthropicTelemetry",
+    "azure": "AzureOpenAITelemetry",
+    "deepseek": "DeepSeekTelemetry",
+    "groq": "GroqTelemetry",
+    "together": "TogetherTelemetry",
+    "fireworks": "FireworksTelemetry",
+    "mistralai": "MistralTelemetry",
+    "xai": "XAITelemetry",
+    "perplexity": "PerplexityTelemetry",
+    "google": "GoogleTelemetry",
+    "vertexai": "VertexAITelemetry",
+    "ollama": "OllamaTelemetry",
+    "databricks": "DatabricksTelemetry",
+    "vercel": "VercelAIGatewayTelemetry",
+}
+
+
+def _resolve_source_tag(provider: str, system: str, server_address: Optional[str], default_tag: str) -> str:
+    p = str(provider or "").lower()
+    s = str(system or "").lower()
+    if p in _PROVIDER_SOURCE_TAGS:
+        return _PROVIDER_SOURCE_TAGS[p]
+    host = str(server_address or "").strip().lower()
+    is_default_openai_host = not host or host == "api.openai.com"
+    if p == "openai" and s == "openai" and is_default_openai_host:
+        return default_tag
+    return "OpenAICompatibleTelemetry"
 
 
 def flatten_messages(msgs):
@@ -57,6 +181,14 @@ def _to_timestamp(dt_str: Optional[str]) -> Optional[int]:
         return None
 
 
+def _pick_token_count(*candidates: Any) -> Optional[Any]:
+    """Return the first numeric token count, ignoring bools or nested dicts."""
+    for val in candidates:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return val
+    return None
+
+
 def deserialize_attributes(obj: Dict) -> Dict:
     """Deserialize flattened attributes into nested structure."""
     flat_attrs = obj.get("attributes", {})
@@ -79,6 +211,9 @@ def extract_span_info(span: Dict) -> Dict[str, Any]:
     Returns:
         Transformed dictionary ready for AnoSys API
     """
+    raw_attributes = span.get("attributes") or {}
+    if not isinstance(raw_attributes, dict):
+        raw_attributes = {}
     # Make a copy and deserialize nested attributes
     span = deserialize_attributes(span.copy())
     
@@ -119,24 +254,19 @@ def extract_span_info(span: Dict) -> Dict[str, Any]:
     gen_ai = attributes.get('gen_ai', {})
     request_attrs = gen_ai.get('request', {})
     
-    # Gen AI - System
-    assign(variables, 'gen_ai.system', 'openai')
-    assign(variables, 'gen_ai.provider.name', 'openai')
-    
     # Operation name from span name
     span_name = span.get('name', '')
     if span_name:
         operation = span_name.split('.')[0] if '.' in span_name else span_name
         assign(variables, 'gen_ai.operation.name', operation)
     
-    # Server address
+    # Server address (only default to api.openai.com when provider is openai)
     resource_attrs = (dig(span, 'resource', 'attributes') or {})
-    server_addr = (
-        resource_attrs.get('server.address') or 
+    explicit_server_addr = (
+        resource_attrs.get('server.address') or
         dig(attributes, 'server', 'address') or
-        attributes.get('server.address') or 
-        attributes.get('net.peer.name') or 
-        'api.openai.com'
+        attributes.get('server.address') or
+        attributes.get('net.peer.name')
     )
     server_port = (
         resource_attrs.get('server.port') or 
@@ -145,7 +275,6 @@ def extract_span_info(span: Dict) -> Dict[str, Any]:
         attributes.get('net.peer.port') or 
         443
     )
-    assign(variables, 'server.address', server_addr)
     assign(variables, 'server.port', server_port)
     assign(variables, 'service.name', resource_attrs.get('service.name') or 'unknown_service')
     assign(variables, 'attributes', attributes)
@@ -170,6 +299,20 @@ def extract_span_info(span: Dict) -> Dict[str, Any]:
     if not model_name:
         model_name = dig(request_attrs, 'parameters', 'model')
     
+    provider_name, system_name = _resolve_provider_and_system(
+        dig(gen_ai, 'provider', 'name'),
+        gen_ai.get('system') or llm_attrs.get('vendor') or llm_attrs.get('system'),
+        explicit_server_addr,
+        to_str_or_none(model_name),
+    )
+    server_addr = explicit_server_addr or _PROVIDER_DEFAULT_HOSTS.get(provider_name.lower()) or (
+        'api.openai.com' if provider_name.lower() == 'openai' else None
+    )
+    if server_addr:
+        assign(variables, 'server.address', server_addr)
+    assign(variables, 'gen_ai.system', system_name)
+    assign(variables, 'gen_ai.provider.name', provider_name)
+
     if model_name:
         assign(variables, 'gen_ai.request.model', to_str_or_none(model_name))
     
@@ -300,9 +443,23 @@ def extract_span_info(span: Dict) -> Dict[str, Any]:
         if not isinstance(usage_attr, dict):
             usage_attr = {}
         
-        input_tokens = usage_attr.get('input_tokens') or token_count.get('prompt_tokens') or token_count.get('input_tokens')
-        output_tokens = usage_attr.get('output_tokens') or token_count.get('completion_tokens') or token_count.get('output_tokens')
-        total_tokens = usage_attr.get('total_tokens') or token_count.get('total_tokens')
+        input_tokens = _pick_token_count(
+            raw_attributes.get('gen_ai.usage.input_tokens'),
+            usage_attr.get('input_tokens'),
+            token_count.get('prompt_tokens'),
+            token_count.get('input_tokens'),
+        )
+        output_tokens = _pick_token_count(
+            raw_attributes.get('gen_ai.usage.output_tokens'),
+            usage_attr.get('output_tokens'),
+            token_count.get('completion_tokens'),
+            token_count.get('output_tokens'),
+        )
+        total_tokens = _pick_token_count(
+            raw_attributes.get('gen_ai.usage.total_tokens'),
+            usage_attr.get('total_tokens'),
+            token_count.get('total_tokens'),
+        )
         
         if input_tokens is not None:
             assign(variables, 'gen_ai.usage.input_tokens', input_tokens)
@@ -442,7 +599,7 @@ def extract_span_info(span: Dict) -> Dict[str, Any]:
     
     # Resource
     assign(variables, 'otel_resource', json.dumps(dig(span, 'resource', 'attributes'), default=str))
-    assign(variables, 'from_source', "openAI_Python_Telemetry")
+    assign(variables, 'from_source', _resolve_source_tag(provider_name, system_name, server_addr, "openAI_Python_Telemetry"))
     
     # Response ID
     assign(variables, 'resp_id', to_str_or_none(response_id))

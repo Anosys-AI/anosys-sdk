@@ -87,7 +87,7 @@ want lint   && step lint   bash -c "cd '$ROOT' && '$PY' -m ruff check packages/p
 want static && step static "$PY" "$TC/static/check_repo.py"
 want leaks  && step leaks  bash -c "'$PY' '$TC/python/check_hook_leaks.py'; a=\$?; node '$TC/js/check_hook_leaks.cjs'; b=\$?; exit \$((a|b))"
 want levels && step levels bash -c "'$PY' '$TC/python/check_levels.py'; a=\$?; node '$TC/js/check_levels.cjs'; b=\$?; exit \$((a|b))"
-want e2e    && step e2e    with_fake_server bash -c "PATH='$(dirname "$(command -v "$PY")")':\$PATH; '$PY' '$TC/e2e/check_hooks_e2e.py'; a=\$?; '$PY' '$TC/e2e/check_openai_e2e.py'; b=\$?; exit \$((a|b))"
+want e2e    && step e2e    with_fake_server bash -c "PATH='$(dirname "$(command -v "$PY")")':\$PATH; '$PY' '$TC/e2e/check_hooks_e2e.py'; a=\$?; '$PY' '$TC/e2e/check_openai_e2e.py'; b=\$?; '$PY' '$TC/e2e/check_agents_e2e.py'; c=\$?; exit \$((a|b|c))"
 
 printf '\n\033[1mRelease health check — %s\033[0m\n' "$STAMP"
 printf '%s\n' "${SUMMARY[@]}"

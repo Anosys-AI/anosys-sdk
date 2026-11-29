@@ -233,3 +233,73 @@ def test_indexed_attributes_and_null_response_format_do_not_break_extraction():
     data = extract_span_info(span)
     body = json.dumps(data)
     assert "hello there" in body and "hi" in body
+
+
+def test_provider_and_system_follow_host_and_model():
+    """OpenAI-compatible gateways (OpenRouter, DeepSeek) should report their real provider & model system."""
+    span_openrouter = {
+        "name": "ChatCompletion",
+        "context": {"trace_id": "0x1", "span_id": "0x2"},
+        "start_time": "2026-11-10T00:00:00Z",
+        "end_time": "2026-11-10T00:00:01Z",
+        "attributes": {
+            "gen_ai.provider.name": "openrouter",
+            "gen_ai.request.model": "anthropic/claude-haiku-4.5",
+            "server.address": "openrouter.ai",
+        },
+    }
+    data = extract_span_info(span_openrouter)
+    assert data["cvs14"] == "openrouter.ai"
+    assert data["gen_ai_provider_name"] == "openrouter"
+    assert data["gen_ai_system"] == "anthropic"
+    assert data["cvs200"] == "OpenRouterTelemetry"
+
+    span_custom = {
+        "name": "ChatCompletion",
+        "context": {"trace_id": "0x1", "span_id": "0x4"},
+        "start_time": "2026-11-10T00:00:00Z",
+        "end_time": "2026-11-10T00:00:01Z",
+        "attributes": {
+            "gen_ai.request.model": "meta-llama/llama-3.3-70b",
+            "server.address": "vllm.internal",
+        },
+    }
+    data_custom = extract_span_info(span_custom)
+    assert data_custom["gen_ai_provider_name"] == "openai"
+    assert data_custom["gen_ai_system"] == "meta"
+    assert data_custom["cvs200"] == "OpenAICompatibleTelemetry"
+
+    span_openai = {
+        "name": "ChatCompletion",
+        "context": {"trace_id": "0x1", "span_id": "0x3"},
+        "start_time": "2026-11-10T00:00:00Z",
+        "end_time": "2026-11-10T00:00:01Z",
+        "attributes": {
+            "gen_ai.request.model": "gpt-4o-mini",
+            "server.address": "api.openai.com",
+        },
+    }
+    data_openai = extract_span_info(span_openai)
+    assert data_openai["gen_ai_provider_name"] == "openai"
+    assert data_openai["gen_ai_system"] == "openai"
+    assert data_openai["cvs200"] == "openAI_Python_Telemetry"
+
+
+def test_flat_usage_tokens_not_clobbered_by_nested_subattributes():
+    """Scalar gen_ai.usage.{input,output}_tokens must survive dotted .cache_read / .reasoning siblings."""
+    span = {
+        "name": "ChatCompletion",
+        "context": {"trace_id": "0x1", "span_id": "0x5"},
+        "start_time": "2026-11-10T00:00:00Z",
+        "end_time": "2026-11-10T00:00:01Z",
+        "attributes": {
+            "gen_ai.usage.input_tokens": 94,
+            "gen_ai.usage.input_tokens.cache_read": 64,
+            "gen_ai.usage.output_tokens": 43,
+            "gen_ai.usage.output_tokens.reasoning": 0,
+        },
+    }
+    data = extract_span_info(span)
+    assert data["gen_ai_usage_input_tokens"] == 94
+    assert data["gen_ai_usage_output_tokens"] == 43
+    assert data["gen_ai_usage_total_tokens"] == 137

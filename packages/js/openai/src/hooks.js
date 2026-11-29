@@ -25,6 +25,117 @@ function toStrOrNull(val) {
   return String(val);
 }
 
+const HOST_PROVIDERS = {
+  'api.openai.com': 'openai',
+  'openrouter.ai': 'openrouter',
+  'api.anthropic.com': 'anthropic',
+  'generativelanguage.googleapis.com': 'google',
+  'api.deepseek.com': 'deepseek',
+  'api.mistral.ai': 'mistralai',
+  'api.x.ai': 'xai',
+  'api.groq.com': 'groq',
+  'api.together.ai': 'together',
+  'api.fireworks.ai': 'fireworks',
+  'api.perplexity.ai': 'perplexity',
+  'ollama.com': 'ollama',
+  'ai-gateway.vercel.sh': 'vercel',
+};
+
+const PROVIDER_DEFAULT_HOSTS = Object.fromEntries(
+  Object.entries(HOST_PROVIDERS).map(([host, provider]) => [provider, host]),
+);
+
+const HOST_SUFFIXES = [
+  ['.openai.azure.com', 'azure'],
+  ['.openai.azure.us', 'azure'],
+  ['.services.ai.azure.com', 'azure'],
+  ['.cognitiveservices.azure.com', 'azure'],
+  ['-aiplatform.googleapis.com', 'vertexai'],
+  ['.cloud.databricks.com', 'databricks'],
+  ['.gcp.databricks.com', 'databricks'],
+  ['.azuredatabricks.net', 'databricks'],
+];
+
+const MODEL_VENDOR_ALIASES = { 'meta-llama': 'meta', 'x-ai': 'xai', mistral: 'mistralai' };
+const BARE_MODEL_PREFIXES = [
+  ['claude-', 'anthropic'],
+  ['gemini-', 'google'],
+  ['deepseek-', 'deepseek'],
+  ['grok-', 'xai'],
+  ['mistral-', 'mistralai'],
+  ['mixtral-', 'mistralai'],
+  ['codestral-', 'mistralai'],
+];
+
+function providerFromHost(host) {
+  if (typeof host !== 'string' || !host) return null;
+  const clean = host.trim().toLowerCase().replace(/\.+$/, '');
+  if (HOST_PROVIDERS[clean]) return HOST_PROVIDERS[clean];
+  for (const [suffix, provider] of HOST_SUFFIXES) {
+    if (clean.endsWith(suffix)) return provider;
+  }
+  return null;
+}
+
+function systemFromModel(model) {
+  if (typeof model !== 'string' || !model) return null;
+  const clean = model.trim().toLowerCase();
+  if (clean.includes('/')) {
+    const prefix = clean.split('/', 1)[0];
+    if (/^[a-z0-9][a-z0-9_-]*$/.test(prefix)) {
+      return MODEL_VENDOR_ALIASES[prefix] ?? prefix;
+    }
+  }
+  for (const [prefix, sys] of BARE_MODEL_PREFIXES) {
+    if (clean.startsWith(prefix)) return sys;
+  }
+  return null;
+}
+
+/**
+ * Derive accurate `gen_ai.provider.name` (gateway/host) and `gen_ai.system` (model family)
+ * when an OpenAI-compatible client routes to OpenRouter, DeepSeek, Groq, Azure, etc.
+ */
+function resolveProviderAndSystem(rawProvider, rawSystem, serverAddress, modelName) {
+  const hostProvider = providerFromHost(serverAddress);
+  const provider = (rawProvider && String(rawProvider).toLowerCase() !== 'openai')
+    ? String(rawProvider)
+    : (hostProvider ?? rawProvider ?? rawSystem ?? 'openai');
+  const modelSystem = systemFromModel(modelName);
+  const system = (rawSystem && String(rawSystem).toLowerCase() !== 'openai')
+    ? String(rawSystem)
+    : (modelSystem ?? (String(provider).toLowerCase() !== 'openai' ? provider : (rawSystem ?? 'openai')));
+  return { provider, system };
+}
+
+const PROVIDER_SOURCE_TAGS = {
+  openrouter: 'OpenRouterTelemetry',
+  anthropic: 'AnthropicTelemetry',
+  azure: 'AzureOpenAITelemetry',
+  deepseek: 'DeepSeekTelemetry',
+  groq: 'GroqTelemetry',
+  together: 'TogetherTelemetry',
+  fireworks: 'FireworksTelemetry',
+  mistralai: 'MistralTelemetry',
+  xai: 'XAITelemetry',
+  perplexity: 'PerplexityTelemetry',
+  google: 'GoogleTelemetry',
+  vertexai: 'VertexAITelemetry',
+  ollama: 'OllamaTelemetry',
+  databricks: 'DatabricksTelemetry',
+  vercel: 'VercelAIGatewayTelemetry',
+};
+
+function resolveSourceTag(provider, system, serverAddress, defaultTag) {
+  const p = String(provider || '').toLowerCase();
+  const s = String(system || '').toLowerCase();
+  if (PROVIDER_SOURCE_TAGS[p]) return PROVIDER_SOURCE_TAGS[p];
+  const host = String(serverAddress || '').trim().toLowerCase();
+  const isDefaultOpenAIHost = !host || host === 'api.openai.com';
+  if (p === 'openai' && s === 'openai' && isDefaultOpenAIHost) return defaultTag;
+  return 'OpenAICompatibleTelemetry';
+}
+
 // ── Main span extraction ──────────────────────────────────────────────────────
 
 export function extractSpanInfo(span) {
@@ -72,21 +183,30 @@ export function extractSpanInfo(span) {
   const resp   = genAi.response ?? {};
   const usage  = genAi.usage ?? {};
 
-  // System / operation / server
-  assign(variables, 'gen_ai.system',         toStrOrNull(genAi.system ?? llm.vendor ?? genAi.provider?.name ?? 'openai'));
-  assign(variables, 'gen_ai.provider.name',  toStrOrNull(genAi.provider?.name ?? 'openai'));
-  
   if (span.name) {
     const op = span.name.includes('.') ? span.name.split('.')[0] : span.name;
     assign(variables, 'gen_ai.operation.name', op);
   }
 
   const resAttrs = span.resource?.attributes ?? {};
-  assign(variables, 'server.address', toStrOrNull(attrs.server?.address ?? resAttrs['server.address'] ?? 'api.openai.com'));
+  const explicitServerAddress = toStrOrNull(attrs.server?.address ?? resAttrs['server.address'] ?? raw['net.peer.name']);
   assign(variables, 'server.port',    toStrOrNull(attrs.server?.port ?? resAttrs['server.port'] ?? 443));
 
   // Request parameters
-  assign(variables, 'gen_ai.request.model',              toStrOrNull(req.model ?? req.parameters?.model ?? llm.model_name));
+  const modelName = toStrOrNull(req.model ?? req.parameters?.model ?? llm.model_name);
+  const { provider, system } = resolveProviderAndSystem(
+    genAi.provider?.name,
+    genAi.system ?? llm.vendor ?? llm.system,
+    explicitServerAddress,
+    modelName,
+  );
+  const serverAddress = explicitServerAddress ?? PROVIDER_DEFAULT_HOSTS[String(provider).toLowerCase()] ?? (
+    String(provider).toLowerCase() === 'openai' ? 'api.openai.com' : null
+  );
+  assign(variables, 'server.address', serverAddress);
+  assign(variables, 'gen_ai.system',        toStrOrNull(system));
+  assign(variables, 'gen_ai.provider.name', toStrOrNull(provider));
+  assign(variables, 'gen_ai.request.model', modelName);
   assign(variables, 'gen_ai.request.temperature',        toStrOrNull(req.temperature ?? llm.invocation_parameters?.temperature));
   assign(variables, 'gen_ai.request.top_p',              toStrOrNull(req.top_p));
   assign(variables, 'gen_ai.request.top_k',              toStrOrNull(req.top_k));
@@ -106,10 +226,36 @@ export function extractSpanInfo(span) {
   assign(variables, 'gen_ai.output.type',             toStrOrNull(genAi.output?.type));
 
   // Usage / tokens
-  const tokenCount = llm.token_count?.total_tokens ?? llm.usage?.total_tokens;
-  assign(variables, 'gen_ai.usage.input_tokens',  usage.input_tokens  ?? llm.token_count?.prompt_tokens);
-  assign(variables, 'gen_ai.usage.output_tokens', usage.output_tokens ?? llm.token_count?.completion_tokens);
-  assign(variables, 'gen_ai.usage.total_tokens',  usage.total_tokens  ?? tokenCount);
+  function pickTokenCount(...candidates) {
+    for (const val of candidates) {
+      if (typeof val === 'number' && Number.isFinite(val)) return val;
+    }
+    return null;
+  }
+  const tokenCount = pickTokenCount(llm.token_count?.total_tokens, llm.usage?.total_tokens);
+  const inputTokens = pickTokenCount(
+    raw['gen_ai.usage.input_tokens'],
+    usage.input_tokens,
+    llm.token_count?.prompt_tokens,
+    llm.token_count?.input_tokens,
+    llm.usage?.input_tokens,
+  );
+  const outputTokens = pickTokenCount(
+    raw['gen_ai.usage.output_tokens'],
+    usage.output_tokens,
+    llm.token_count?.completion_tokens,
+    llm.token_count?.output_tokens,
+    llm.usage?.output_tokens,
+  );
+  const totalTokens = pickTokenCount(
+    raw['gen_ai.usage.total_tokens'],
+    usage.total_tokens,
+    llm.token_count?.total_tokens,
+    llm.usage?.total_tokens,
+  ) ?? (inputTokens != null && outputTokens != null ? inputTokens + outputTokens : null);
+  assign(variables, 'gen_ai.usage.input_tokens',  inputTokens);
+  assign(variables, 'gen_ai.usage.output_tokens', outputTokens);
+  assign(variables, 'gen_ai.usage.total_tokens',  totalTokens);
 
   // Messages and content
   function flattenMessages(msgs) {
@@ -202,8 +348,8 @@ export function extractSpanInfo(span) {
   );
   assign(variables, 'is_streaming', isStreaming);
 
-  // Source tag
-  assign(variables, 'from_source', 'openAI_Traces');
+  // Source tag (specific for known gateways/providers, generic for custom endpoints, legacy default for OpenAI)
+  assign(variables, 'from_source', resolveSourceTag(provider, system, serverAddress, 'openAI_Traces'));
 
   // Events
   if (span.events && span.events.length > 0) {

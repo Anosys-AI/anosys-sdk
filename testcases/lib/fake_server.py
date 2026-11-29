@@ -35,6 +35,15 @@ ANTHROPIC_ANSWER = {
     "usage": {"input_tokens": 5, "output_tokens": 3},
 }
 
+RESPONSES_ANSWER = {
+    "id": "resp_test", "object": "response", "created_at": 1, "status": "completed", "model": "gpt-4o-mini",
+    "output": [{
+        "id": "msg_resp_1", "type": "message", "status": "completed", "role": "assistant",
+        "content": [{"type": "output_text", "text": "LEAK_ANSWER key sk-proj-abcdefghijklmnopqrstuvwx", "annotations": []}],
+    }],
+    "usage": {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8},
+}
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -48,6 +57,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _reply_sse(self):
+        chunks = [
+            {"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini",
+             "choices": [{"index": 0, "delta": {"role": "assistant", "content": "LEAK_ANSWER "}, "finish_reason": None}]},
+            {"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini",
+             "choices": [{"index": 0, "delta": {"content": "key sk-proj-abcdefghijklmnopqrstuvwx"}, "finish_reason": "stop"}]},
+            {"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1, "model": "gpt-4o-mini",
+             "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}},
+        ]
+        body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode() + b"data: [DONE]\n\n"
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("cache-control", "no-cache")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         self._reply(200, {"ok": True})
 
@@ -55,7 +81,15 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("content-length", 0) or 0))
         parts = [p for p in self.path.split("?")[0].split("/") if p]
         if self.path.startswith("/v1/chat/completions"):
+            try:
+                req = json.loads(body.decode("utf-8"))
+                if isinstance(req, dict) and req.get("stream"):
+                    return self._reply_sse()
+            except Exception:
+                pass
             return self._reply(200, ANSWER)
+        if self.path.startswith("/v1/responses"):
+            return self._reply(200, RESPONSES_ANSWER)
         if self.path.startswith("/v1/messages"):
             return self._reply(200, ANTHROPIC_ANSWER)
         code = 200
