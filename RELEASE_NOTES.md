@@ -9,7 +9,21 @@
 
 # Release notes
 
-## Anosys.ai SDK 2.2.0 (unreleased)
+## OpenAI integrations 1.2.0 — November 2026
+
+`anosys-sdk-openai` and `anosys-sdk-openai-agents` 1.2.0, Python and JavaScript:
+
+- **OpenAI-compatible endpoints are labelled correctly.** When the OpenAI client talks to another provider (a gateway, a cloud deployment, a self-hosted server), records now carry that provider, the model family and a matching source tag instead of OpenAI. See [docs/MAPPINGS.md](docs/MAPPINGS.md) for the values. Calls to OpenAI itself keep their existing source tag.
+- **Token counts are no longer overwritten.** Cache and reasoning sub-counts could replace the input or output token count; the total is now derived from input and output when a span has none.
+- **Duration and token-usage metrics are recorded (JavaScript).** The instrumentation now registers the meter provider, so its histograms are created.
+- **Broader test coverage** across all packages, including a shared provider/model table run by both languages.
+
+| Package | Python | JavaScript |
+| --- | --- | --- |
+| OpenAI | `anosys-sdk-openai` 1.2.0 | `anosys-sdk-openai` 1.2.0 |
+| OpenAI Agents | `anosys-sdk-openai-agents` 1.2.0 | `anosys-sdk-openai-agents` 1.2.0 |
+
+## Anosys.ai SDK 2.2.0 — November 2026
 
 Fixes and hardening for the coding-assistant hooks. Publish `anosys-sdk-core` 2.2.0 first: the hook packages below need its new functions.
 
