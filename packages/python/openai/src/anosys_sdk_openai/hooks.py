@@ -30,7 +30,7 @@ _HOST_PROVIDERS = {
     "ai-gateway.vercel.sh": "vercel",
 }
 
-_PROVIDER_DEFAULT_HOSTS = {v: k for k, v in _HOST_PROVIDERS.items() if k != "api.minimax.chat" and not k.startswith("dashscope-")}
+_PROVIDER_DEFAULT_HOSTS = {v: k for k, v in _HOST_PROVIDERS.items()}
 
 _HOST_SUFFIXES = (
     (".openai.azure.com", "azure"),
@@ -71,6 +71,9 @@ def _system_from_model(model: Optional[str]) -> Optional[str]:
     if not isinstance(model, str) or not model:
         return None
     clean = model.strip().lower()
+    # Fireworks ids look like accounts/<owner>/models/<name>: the family is in the last segment.
+    if clean.startswith("accounts/"):
+        clean = clean.rsplit("/", 1)[-1]
     if "/" in clean:
         prefix = clean.split("/", 1)[0]
         if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", prefix):

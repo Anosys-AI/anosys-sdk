@@ -1,0 +1,219 @@
+[
+ {
+  "id": "openrouter-anthropic",
+  "host": "openrouter.ai",
+  "model": "anthropic/claude-sonnet-4.5",
+  "provider": "openrouter",
+  "system": "anthropic",
+  "tag": "OpenRouterTelemetry"
+ },
+ {
+  "id": "openrouter-google",
+  "host": "openrouter.ai",
+  "model": "google/gemini-2.5-pro",
+  "provider": "openrouter",
+  "system": "google",
+  "tag": "OpenRouterTelemetry"
+ },
+ {
+  "id": "openrouter-meta-alias",
+  "host": "openrouter.ai",
+  "model": "meta-llama/llama-3.3-70b-instruct",
+  "provider": "openrouter",
+  "system": "meta",
+  "tag": "OpenRouterTelemetry"
+ },
+ {
+  "id": "openrouter-xai-alias",
+  "host": "openrouter.ai",
+  "model": "x-ai/grok-4",
+  "provider": "openrouter",
+  "system": "xai",
+  "tag": "OpenRouterTelemetry"
+ },
+ {
+  "id": "openrouter-mistral-alias",
+  "host": "openrouter.ai",
+  "model": "mistral/mistral-large",
+  "provider": "openrouter",
+  "system": "mistralai",
+  "tag": "OpenRouterTelemetry"
+ },
+ {
+  "id": "openrouter-uppercase-trailing-dot",
+  "host": "OpenRouter.AI.",
+  "model": "openai/gpt-4o-mini",
+  "provider": "openrouter",
+  "system": "openai",
+  "tag": "OpenRouterTelemetry"
+ },
+ {
+  "id": "deepseek",
+  "host": "api.deepseek.com",
+  "model": "deepseek-chat",
+  "provider": "deepseek",
+  "system": "deepseek",
+  "tag": "DeepSeekTelemetry"
+ },
+ {
+  "id": "groq-bare-model",
+  "host": "api.groq.com",
+  "model": "llama-3.3-70b-versatile",
+  "provider": "groq",
+  "system": "groq",
+  "tag": "GroqTelemetry"
+ },
+ {
+  "id": "together",
+  "host": "api.together.ai",
+  "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+  "provider": "together",
+  "system": "meta",
+  "tag": "TogetherTelemetry"
+ },
+ {
+  "id": "fireworks",
+  "host": "api.fireworks.ai",
+  "model": "accounts/fireworks/models/llama-v3p1-8b-instruct",
+  "provider": "fireworks",
+  "system": "fireworks",
+  "tag": "FireworksTelemetry"
+ },
+ {
+  "id": "mistral-native",
+  "host": "api.mistral.ai",
+  "model": "mistral-large-latest",
+  "provider": "mistralai",
+  "system": "mistralai",
+  "tag": "MistralTelemetry"
+ },
+ {
+  "id": "codestral",
+  "host": "api.mistral.ai",
+  "model": "codestral-latest",
+  "provider": "mistralai",
+  "system": "mistralai",
+  "tag": "MistralTelemetry"
+ },
+ {
+  "id": "xai-native",
+  "host": "api.x.ai",
+  "model": "grok-3",
+  "provider": "xai",
+  "system": "xai",
+  "tag": "XAITelemetry"
+ },
+ {
+  "id": "perplexity",
+  "host": "api.perplexity.ai",
+  "model": "sonar-pro",
+  "provider": "perplexity",
+  "system": "perplexity",
+  "tag": "PerplexityTelemetry"
+ },
+ {
+  "id": "gemini-openai-compat",
+  "host": "generativelanguage.googleapis.com",
+  "model": "gemini-2.5-flash",
+  "provider": "google",
+  "system": "google",
+  "tag": "GoogleTelemetry"
+ },
+ {
+  "id": "anthropic-openai-compat",
+  "host": "api.anthropic.com",
+  "model": "claude-opus-4-1",
+  "provider": "anthropic",
+  "system": "anthropic",
+  "tag": "AnthropicTelemetry"
+ },
+ {
+  "id": "azure-openai",
+  "host": "contoso.openai.azure.com",
+  "model": "gpt-4o",
+  "provider": "azure",
+  "system": "azure",
+  "tag": "AzureOpenAITelemetry"
+ },
+ {
+  "id": "azure-foundry",
+  "host": "contoso.services.ai.azure.com",
+  "model": "gpt-4.1",
+  "provider": "azure",
+  "system": "azure",
+  "tag": "AzureOpenAITelemetry"
+ },
+ {
+  "id": "vertex",
+  "host": "us-central1-aiplatform.googleapis.com",
+  "model": "google/gemini-2.0-flash",
+  "provider": "vertexai",
+  "system": "google",
+  "tag": "VertexAITelemetry"
+ },
+ {
+  "id": "databricks",
+  "host": "adb-123.4.azuredatabricks.net",
+  "model": "databricks-meta-llama-3-3-70b-instruct",
+  "provider": "databricks",
+  "system": "databricks",
+  "tag": "DatabricksTelemetry"
+ },
+ {
+  "id": "ollama-cloud",
+  "host": "ollama.com",
+  "model": "gpt-oss:120b",
+  "provider": "ollama",
+  "system": "ollama",
+  "tag": "OllamaTelemetry"
+ },
+ {
+  "id": "vercel-gateway",
+  "host": "ai-gateway.vercel.sh",
+  "model": "anthropic/claude-sonnet-4",
+  "provider": "vercel",
+  "system": "anthropic",
+  "tag": "VercelAIGatewayTelemetry"
+ },
+ {
+  "id": "self-hosted-vllm",
+  "host": "vllm.internal",
+  "model": "Qwen/Qwen2.5-7B-Instruct",
+  "provider": "openai",
+  "system": "qwen",
+  "tag": "OpenAICompatibleTelemetry"
+ },
+ {
+  "id": "local-ollama-bare",
+  "host": "localhost",
+  "model": "llama3.1",
+  "provider": "openai",
+  "system": "openai",
+  "tag": "OpenAICompatibleTelemetry"
+ },
+ {
+  "id": "openai-native",
+  "host": "api.openai.com",
+  "model": "gpt-4o",
+  "provider": "openai",
+  "system": "openai",
+  "tag": "DEFAULT"
+ },
+ {
+  "id": "openai-no-host",
+  "host": null,
+  "model": "o3-mini",
+  "provider": "openai",
+  "system": "openai",
+  "tag": "DEFAULT",
+  "expect_host": "api.openai.com"
+ },
+ {
+  "id": "invalid-model-prefix",
+  "host": "api.openai.com",
+  "model": "../../etc/passwd",
+  "provider": "openai",
+  "system": "openai",
+  "tag": "DEFAULT"
+ }
+]

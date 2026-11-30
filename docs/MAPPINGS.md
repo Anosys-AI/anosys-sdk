@@ -128,7 +128,7 @@
 | `llm_model_name` | No | Yes | Only in JS |
 | `llm_token_count` | No | Yes | Only in JS (backward compat) |
 | `llm_invocation_parameters` | No | Yes (conditionally) | Only in JS |
-| `from_source` | `openAI_Python_Telemetry` | `openAI_Traces` | Different source tags |
+| `from_source` | Provider tag, else `openAI_Python_Telemetry` | Provider tag, else `openAI_Traces` | See "OpenAI-compatible providers" in section 5 |
 
 ---
 
@@ -534,11 +534,11 @@ attribute is dropped with one warning.
 
 | Package | Path | `cvs200` value |
 |---|---|---|
-| <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/openai-dark.svg"><img src="../assets/logos/openai-light.svg" width="16" height="16" alt=""></picture> Python OpenAI (hooks) | `extract_span_info()` | `openAI_Python_Telemetry` |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/openai-dark.svg"><img src="../assets/logos/openai-light.svg" width="16" height="16" alt=""></picture> Python OpenAI (hooks) | `extract_span_info()` | Provider tag, else `openAI_Python_Telemetry` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/openai-dark.svg"><img src="../assets/logos/openai-light.svg" width="16" height="16" alt=""></picture> Python OpenAI (decorators) | via `reassign()` | Uses `source` key from caller |
 | Python Agents (span2json) | `span2json()` | `openAI_Agents_Traces` |
 | Python Agents (OTel) | `extract_otel_span_info()` | `openAI_Agents_Telemetry` |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/openai-dark.svg"><img src="../assets/logos/openai-light.svg" width="16" height="16" alt=""></picture> JS OpenAI (hooks) | `extractSpanInfo()` | `openAI_Traces` |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/openai-dark.svg"><img src="../assets/logos/openai-light.svg" width="16" height="16" alt=""></picture> JS OpenAI (hooks) | `extractSpanInfo()` | Provider tag, else `openAI_Traces` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/openai-dark.svg"><img src="../assets/logos/openai-light.svg" width="16" height="16" alt=""></picture> JS OpenAI (decorators) | via `reassign()` | Uses `source` key from caller |
 | JS Agents (span2json) | `span2json()` | `openAI_Agents_Traces` |
 | JS Agents (OTel) | `extractOtelSpanInfo()` | `openAI_Agents_Telemetry` |
@@ -547,6 +547,22 @@ attribute is dropped with one warning.
 | <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/anthropic-dark.svg"><img src="../assets/logos/anthropic-light.svg" width="16" height="16" alt=""></picture> Python / JS Anthropic | `extract_span_info()` / `extractSpanInfo()` | `AnthropicTelemetry` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/claude-dark.svg"><img src="../assets/logos/claude-light.svg" width="16" height="16" alt=""></picture> Python / JS Claude Agents | `extract_span_info()` / `extractSpanInfo()` | `ClaudeAgentsTelemetry` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/logos/google-dark.svg"><img src="../assets/logos/google-light.svg" width="16" height="16" alt=""></picture> Antigravity CLI / IDE | `transform_antigravity_turn()` | `AntigravityHook` |
+
+
+### OpenAI-compatible providers
+
+The OpenAI hooks (Python and JS) work out the real provider from the span's provider name, the server
+host and the model id, so calls made with the OpenAI client to another endpoint are labelled correctly.
+
+| Field | How it is set |
+|---|---|
+| `gen_ai_provider_name` | Known host (Azure, Vertex, Databricks and the listed gateways) or the span's provider name |
+| `gen_ai_system` | Model family from the model id, e.g. `anthropic/claude-...` gives `claude`, `accounts/<owner>/models/<name>` uses the last segment |
+| `cvs14` (`server.address`) | The request host; `api.openai.com` when the client used the default endpoint |
+| `cvs200` (`from_source`) | A provider tag such as `OpenRouterTelemetry`, `AzureOpenAITelemetry` or `OllamaTelemetry` for known providers; `OpenAICompatibleTelemetry` for any other non-OpenAI host; the legacy value above for OpenAI itself |
+
+Token counts read the scalar `gen_ai.usage.*_tokens` values first, so cache and reasoning sub-counts never
+replace them, and the total is derived from input and output when the span has no total.
 
 ---
 

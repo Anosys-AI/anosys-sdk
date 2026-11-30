@@ -79,7 +79,9 @@ function providerFromHost(host) {
 
 function systemFromModel(model) {
   if (typeof model !== 'string' || !model) return null;
-  const clean = model.trim().toLowerCase();
+  let clean = model.trim().toLowerCase();
+  // Fireworks ids look like accounts/<owner>/models/<name>: the family is in the last segment.
+  if (clean.startsWith('accounts/')) clean = clean.split('/').pop();
   if (clean.includes('/')) {
     const prefix = clean.split('/', 1)[0];
     if (/^[a-z0-9][a-z0-9_-]*$/.test(prefix)) {

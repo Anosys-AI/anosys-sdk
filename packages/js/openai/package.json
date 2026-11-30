@@ -39,7 +39,7 @@
     "anosys-sdk-core": "^2.0.0"
   },
   "scripts": {
-    "test": "node --test test/basic.test.js test/slots.test.js test/instrumentor.test.js"
+    "test": "node --test test/basic.test.js test/slots.test.js test/instrumentor.test.js test/exporter_bridge.test.js test/provider_matrix.test.js"
   },
   "devDependencies": {
     "@opentelemetry/api-logs": ">=0.51.0 <1.0.0"

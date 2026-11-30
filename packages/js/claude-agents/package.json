@@ -1,7 +1,7 @@
 {
   "name": "anosys-sdk-claude-agents",
   "version": "1.1.0",
-  "description": "AnoSys SDK for the Claude Agent SDK \u2014 automatic tracing of Claude agents, tools and subagents",
+  "description": "AnoSys SDK for the Claude Agent SDK — automatic tracing of Claude agents, tools and subagents",
   "author": "AnoSys <support@anosys.ai>",
   "license": "Apache-2.0",
   "homepage": "https://anosys.ai",
@@ -48,6 +48,6 @@
     }
   },
   "scripts": {
-    "test": "node --test test/basic.test.js"
+    "test": "node --test test/basic.test.js test/instrumentor.test.js"
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "anosys-sdk-openai-agents",
   "version": "1.1.0",
-  "description": "AnoSys SDK for OpenAI Agents \u2014 automatic instrumentation and logging for OpenAI Agents SDK",
+  "description": "AnoSys SDK for OpenAI Agents — automatic instrumentation and logging for OpenAI Agents SDK",
   "author": "AnoSys <support@anosys.ai>",
   "license": "Apache-2.0",
   "homepage": "https://anosys.ai",
@@ -40,6 +40,6 @@
     "anosys-sdk-core": "^2.0.0"
   },
   "scripts": {
-    "test": "node --test test/basic.test.js test/package.test.js"
+    "test": "node --test test/basic.test.js test/package.test.js test/processor.test.js"
   }
 }
