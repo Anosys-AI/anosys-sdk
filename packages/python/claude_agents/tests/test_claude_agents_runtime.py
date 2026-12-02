@@ -128,7 +128,9 @@ def test_setup_tracing_exporter_errors_and_logger_init(monkeypatch):
         use_batch_processor=True,
     )
     assert active.capture_level == METADATA
-    assert len(added) == 1
+    # the exporter's processor, then the web-session processor
+    assert len(added) == 2
+    assert type(added[1]).__name__ == "AnosysSessionSpanProcessor"
     assert instrumentor._run_settings["agent_name"] == "custom_agent"
 
     # Exporter user context + error resilience + non-owned span skipping

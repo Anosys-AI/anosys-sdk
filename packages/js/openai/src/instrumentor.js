@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { resolveApiKey, log } from './config.js';
 import { setupApi } from './decorators.js';
 import { extractSpanInfo } from './hooks.js';
-import { acceptsSpan, currentAppLevel, FULL, METADATA, OFF, prepareAppRecord, resolveAppLevel, sendAppRecord, spanToJson, userContextValue } from 'anosys-sdk-core';
+import { acceptsSpan, currentAppLevel, FULL, METADATA, OFF, prepareAppRecord, resolveAppLevel, sendAppRecord, spanToJson, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
 
 // Spans this exporter owns; everything else on a shared provider is left alone
 const OPENAI_SCOPES = ['@opentelemetry/instrumentation-openai', 'openinference.instrumentation.openai'];
@@ -207,6 +207,8 @@ export class AnosysHttpExporter {
 }
 
 /** `apiUrl` may be a promise: spans made before it resolves wait for it instead of being lost. */
+let _sessionProcessor = null;
+
 export function setupTracing(apiUrl, useBatchProcessor = false, getUserContext = null, captureLevel = null, extraSpanProcessors = []) {
   _logApiUrlReady = Promise.resolve(apiUrl).then((url) => { _logApiUrl = url ?? null; return _logApiUrl; });
 
@@ -225,6 +227,11 @@ export function setupTracing(apiUrl, useBatchProcessor = false, getUserContext =
   const mainProcessor = useBatchProcessor
     ? new BatchSpanProcessor(exporter, { scheduledDelayMillis: 1000, maxQueueSize: 2048, maxExportBatchSize: 512 })
     : new SimpleSpanProcessor(exporter);
+  // stamp the web session (pixel 1.0.5 baggage) on every span of a request, once per process
+  if (!_sessionProcessor) {
+    _sessionProcessor = new AnosysSessionSpanProcessor();
+    extraSpanProcessors = [...extraSpanProcessors, _sessionProcessor];
+  }
 
   if (hasMultiProcessor) {
     provider = delegate;

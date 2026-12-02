@@ -85,6 +85,16 @@ exports.prepareAppRecord = capture.prepareAppRecord;
 exports.currentAppLevel = capture.currentAppLevel;
 exports.userContextValue = capture.userContextValue;
 exports.acceptsSpan = capture.acceptsSpan;
+exports.STRUCTURAL_COLUMN = capture.STRUCTURAL_COLUMN;
+exports.structuralValue = capture.structuralValue;
+
+const session = require('./session.js');
+exports.SESSION_KEY = session.SESSION_KEY;
+exports.AnosysSessionSpanProcessor = session.AnosysSessionSpanProcessor;
+exports.anosysSessionMiddleware = session.anosysSessionMiddleware;
+exports.currentSession = session.currentSession;
+exports.sessionFromHeaders = session.sessionFromHeaders;
+exports.withSession = session.withSession;
 const slots = require('./slots.js');
 exports.SLOT_LIMITS = slots.SLOT_LIMITS;
 exports.RESERVED_SLOTS = slots.RESERVED_SLOTS;

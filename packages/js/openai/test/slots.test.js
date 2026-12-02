@@ -15,7 +15,7 @@ describe('reassign dynamic columns', () => {
   it('protects reserved columns and drops attributes once columns run out', () => {
     const data = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`k${i}`, `v${i}`]));
     const out = reassign(data, {}, { string: 100, number: 1, bool: 1 });
-    for (const reserved of ['cvs198', 'cvs199', 'cvs200']) assert.equal(out[reserved], undefined);
-    assert.equal(Object.keys(out).length, 98); // cvs100..cvs197
+    for (const reserved of ['cvs197', 'cvs198', 'cvs199', 'cvs200']) assert.equal(out[reserved], undefined);
+    assert.equal(Object.keys(out).length, 97); // cvs100..cvs196 (cvs197 holds structural ids)
   });
 });

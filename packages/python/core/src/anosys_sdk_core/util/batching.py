@@ -45,8 +45,8 @@ def _get_type_key(value: Any) -> str:
 
 # Custom-variable columns that exist in every AnoSys schema
 SLOT_LIMITS = {"cvs": 200, "cvn": 200, "cvb": 100}
-# Fixed meaning (consent, raw record, source tag): never handed to a dynamic key
-RESERVED_SLOTS = frozenset({"cvs198", "cvs199", "cvs200"})
+# Fixed meaning (structural ids, consent, raw record, source tag): never handed to a dynamic key
+RESERVED_SLOTS = frozenset({"cvs197", "cvs198", "cvs199", "cvs200"})
 
 
 def _allocate_slot(prefix: str, start: int, used: set) -> Optional[str]:

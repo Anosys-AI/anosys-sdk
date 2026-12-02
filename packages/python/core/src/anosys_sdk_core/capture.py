@@ -65,7 +65,78 @@ APP_METADATA_STRING_COLUMNS = frozenset({
     "cvs19",   # gen_ai.span.kind
     # source and privacy tags
     CONSENT_COLUMN, "cvs200",
+    # structural ids (anosys.app_id, anosys.app_session, ...): see structural_value
+    "cvs197",
 })
+
+# Structural attributes: ids and labels that place a span in the customer's app (which app,
+# which web session, which node of the App Graph). Never content, so they are kept at every
+# level in their own column; the attribute blob (cvs18) and otel_resource are content and
+# are dropped at ``metadata``.
+STRUCTURAL_COLUMN = "cvs197"
+STRUCTURAL_KEYS = (
+    "anosys.app_id",
+    "anosys.app_session",
+    "anosys.node_id",
+    "anosys.workflow_id",
+    "anosys.mode",
+    "anosys.env",
+    "service.version",
+)
+_STRUCTURAL_MAX = 128
+
+
+def _as_dict(value: Any) -> Dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value[:1] == "{":
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+def _lookup(attrs: Dict[str, Any], key: str) -> Any:
+    """``key`` as a flat dotted key, or as a nested path (integrations nest dotted keys)."""
+    if key in attrs:
+        return attrs[key]
+    node: Any = attrs
+    for part in key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def structural_value(record: Dict[str, Any]) -> Optional[str]:
+    """
+    The compact JSON of the structural attributes found on a record (span attributes in
+    cvs18 / ``attributes``, then the resource), plus the request's web session when the
+    span itself lacks it. None when there are none.
+    """
+    sources = [
+        _as_dict(record.get("cvs18") if "cvs18" in record else record.get("attributes")),
+        _as_dict(record.get("otel_resource")),
+    ]
+    found: Dict[str, str] = {}
+    for key in STRUCTURAL_KEYS:
+        for attrs in sources:
+            value = _lookup(attrs, key)
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip():
+                found[key] = str(value).strip()[:_STRUCTURAL_MAX]
+                break
+    if "anosys.app_session" not in found:
+        try:
+            from anosys_sdk_core.session import current_session
+
+            sid = current_session()
+        except Exception:
+            sid = None
+        if sid:
+            found["anosys.app_session"] = sid
+    return json.dumps(found, separators=(",", ":"), sort_keys=True) if found else None
 
 _EXPLICIT = Union[None, bool, str]
 
@@ -135,6 +206,9 @@ def finalize_app_record(record: Dict[str, Any], level: str, extra_allowed: Itera
     """
     if level == OFF:
         return None
+    structural = None if record.get(STRUCTURAL_COLUMN) else structural_value(record)
+    if structural:
+        record = {**record, STRUCTURAL_COLUMN: structural}
     if level == METADATA:
         allowed = APP_METADATA_STRING_COLUMNS | frozenset(extra_allowed)
         result = strip_content(record, allowed)

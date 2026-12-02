@@ -25,7 +25,7 @@ def test_reserved_and_exhausted_slots():
     data = {f"k{i}": f"v{i}" for i in range(250)}
     out = reassign(data, key_to_cvs, {"string": 100, "number": 1, "bool": 1})
     assert not RESERVED_SLOTS & set(out)
-    assert len(out) == SLOT_LIMITS["cvs"] - 99 - len(RESERVED_SLOTS)   # cvs100..cvs197
+    assert len(out) == SLOT_LIMITS["cvs"] - 99 - len(RESERVED_SLOTS)   # cvs100..cvs196 (cvs197 holds structural ids)
     assert len(set(key_to_cvs.values())) == len(key_to_cvs)            # no two keys share a column
 
 

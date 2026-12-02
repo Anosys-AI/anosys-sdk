@@ -24,6 +24,7 @@ from opentelemetry.sdk.trace.export import (
 
 from anosys_sdk_core.config import resolve_api_key
 from anosys_sdk_core.decorators import setup_api
+from anosys_sdk_core.session import install_session_processor
 from anosys_sdk_core.capture import current_app_level, prepare_app_record, resolve_app_level, user_context_value
 from anosys_sdk_core.privacy import FULL, OFF
 from anosys_sdk_core.transport import send_app_record
@@ -157,10 +158,12 @@ def setup_tracing(
         if isinstance(active_provider, TracerProvider):
             logger.info("Detected existing global TracerProvider. Attaching processor.")
             active_provider.add_span_processor(span_processor)
+            install_session_processor(active_provider)
         else:
             logger.info("Creating new global TracerProvider.")
             trace_provider = TracerProvider()
             trace_provider.add_span_processor(span_processor)
+            install_session_processor(trace_provider)
             trace.set_tracer_provider(trace_provider)
 
         logger.info("AnoSys attached to Anthropic OpenTelemetry traces")

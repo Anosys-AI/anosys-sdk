@@ -33,7 +33,80 @@ const APP_METADATA_STRING_COLUMNS = new Set([
   'gen_ai_data_source_id', 'llm_model', 'llm_token_count',
   'cvs10', 'cvs14', 'cvs16', 'cvs17', 'cvs19',
   CONSENT_COLUMN, 'cvs200',
+  // structural ids (anosys.app_id, anosys.app_session, ...): see structuralValue
+  'cvs197',
 ]);
+
+/**
+ * Structural attributes: ids and labels that place a span in the customer's app (which app,
+ * which web session, which node of the App Graph). Never content, so they are kept at every
+ * level in their own column; the attribute blob (cvs18) and otel_resource are content and are
+ * dropped at `metadata`.
+ */
+const STRUCTURAL_COLUMN = 'cvs197';
+const STRUCTURAL_KEYS = [
+  'anosys.app_id',
+  'anosys.app_session',
+  'anosys.node_id',
+  'anosys.workflow_id',
+  'anosys.mode',
+  'anosys.env',
+  'service.version',
+];
+const STRUCTURAL_MAX = 128;
+
+function asObject(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (typeof value === 'string' && value.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (e) { return {}; }
+  }
+  return {};
+}
+
+/** `key` as a flat dotted key, or as a nested path (integrations nest dotted keys). */
+function lookup(attrs, key) {
+  if (Object.prototype.hasOwnProperty.call(attrs, key)) return attrs[key];
+  let node = attrs;
+  for (const part of key.split('.')) {
+    if (!node || typeof node !== 'object' || !Object.prototype.hasOwnProperty.call(node, part)) return undefined;
+    node = node[part];
+  }
+  return node;
+}
+
+/**
+ * The compact JSON of the structural attributes on a record (span attributes in cvs18 /
+ * `attributes`, then the resource), plus the request's web session when the span itself
+ * lacks it. null when there are none.
+ */
+function structuralValue(record) {
+  const sources = [
+    asObject('cvs18' in record ? record.cvs18 : record.attributes),
+    asObject(record.otel_resource),
+  ];
+  const found = {};
+  for (const key of STRUCTURAL_KEYS) {
+    for (const attrs of sources) {
+      const v = lookup(attrs, key);
+      if ((typeof v === 'string' || typeof v === 'number') && String(v).trim()) {
+        found[key] = String(v).trim().slice(0, STRUCTURAL_MAX);
+        break;
+      }
+    }
+  }
+  if (!found['anosys.app_session']) {
+    try {
+      const sid = require('./session.js').currentSession();
+      if (sid) found['anosys.app_session'] = sid;
+    } catch (e) { /* no session */ }
+  }
+  const keys = Object.keys(found).sort();
+  if (!keys.length) return null;
+  return JSON.stringify(Object.fromEntries(keys.map((k) => [k, found[k]])));
+}
 
 function normalizeExplicit(level) {
   if (level === null || level === undefined) return null;
@@ -76,6 +149,8 @@ function stripContent(record, allowed = APP_METADATA_STRING_COLUMNS) {
 /** Apply `level` to one outgoing app record: null at off, content-free at metadata. */
 function finalizeAppRecord(record, level, extraAllowed = []) {
   if (level === OFF) return null;
+  const structural = record[STRUCTURAL_COLUMN] ? null : structuralValue(record);
+  if (structural) record = { ...record, [STRUCTURAL_COLUMN]: structural };
   let result;
   if (level === METADATA) {
     result = stripContent(record, new Set([...APP_METADATA_STRING_COLUMNS, ...extraAllowed]));
@@ -149,4 +224,7 @@ module.exports = {
   finalizeAppRecord,
   prepareAppRecord,
   currentAppLevel,
+  STRUCTURAL_COLUMN,
+  STRUCTURAL_KEYS,
+  structuralValue,
 };

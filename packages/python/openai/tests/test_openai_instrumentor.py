@@ -77,7 +77,9 @@ def test_setup_tracing_and_logger_init(monkeypatch):
     monkeypatch.setattr(instrumentor, "_capture_level", METADATA)
 
     instrumentor.setup_tracing("https://example.invalid/ingest", use_batch_processor=True)
-    assert len(added) == 1
+    # the exporter's processor, then the web-session processor
+    assert len(added) == 2
+    assert type(added[1]).__name__ == "AnosysSessionSpanProcessor"
     assert calls and "config" in calls[0]
 
     # Logger OFF early return

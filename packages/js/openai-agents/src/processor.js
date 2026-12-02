@@ -7,7 +7,7 @@ import { resolveApiKey, log } from './config.js';
 import { setupApi } from './decorators.js';
 import { span2json, extractOtelSpanInfo } from './mapping.js';
 import { safeSerialize, cleanNulls } from './utils.js';
-import { acceptsSpan, APP_METADATA_STRING_COLUMNS, currentAppLevel, FULL, OFF, prepareAppRecord, redactPii, resolveAppLevel, sendAppRecord, userContextValue } from 'anosys-sdk-core';
+import { acceptsSpan, APP_METADATA_STRING_COLUMNS, currentAppLevel, FULL, OFF, prepareAppRecord, redactPii, resolveAppLevel, sendAppRecord, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
 
 // Spans this exporter owns; everything else on a shared provider is left alone
 const AGENTS_SCOPES = ['@opentelemetry/instrumentation-openai', 'openai-agents', '@openai/agents'];
@@ -122,6 +122,8 @@ export function setupTracing(apiUrl, useBatchProcessor = false, getUserContext =
       provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
       log.info('Using SimpleSpanProcessor');
     }
+    // stamp the web session (pixel 1.0.5 baggage) on every span of a request
+    provider.addSpanProcessor(new AnosysSessionSpanProcessor());
   } else {
     const spanProcessors = [];
     if (useBatchProcessor) {
@@ -136,6 +138,7 @@ export function setupTracing(apiUrl, useBatchProcessor = false, getUserContext =
       log.info('Using SimpleSpanProcessor');
     }
 
+    spanProcessors.push(new AnosysSessionSpanProcessor());
     provider = new NodeTracerProvider({
       spanProcessors: spanProcessors,
     });

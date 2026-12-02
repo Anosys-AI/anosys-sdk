@@ -79,7 +79,9 @@ def test_setup_tracing_and_logger_lifecycle(monkeypatch):
     monkeypatch.setattr(instrumentor.trace, "get_tracer_provider", lambda: fake_provider)
 
     instrumentor.setup_tracing("https://example.invalid/ingest", use_batch_processor=True)
-    assert len(added) == 1
+    # the exporter's processor, then the web-session processor
+    assert len(added) == 2
+    assert type(added[1]).__name__ == "AnosysSessionSpanProcessor"
 
     # Warn if options called before TracerProvider is set
     monkeypatch.setattr(instrumentor.trace, "get_tracer_provider", lambda: object())

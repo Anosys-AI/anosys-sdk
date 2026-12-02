@@ -11,7 +11,7 @@
  */
 
 const SLOT_LIMITS = { cvs: 200, cvn: 200, cvb: 100 };
-const RESERVED_SLOTS = new Set(['cvs198', 'cvs199', 'cvs200']);
+const RESERVED_SLOTS = new Set(['cvs197', 'cvs198', 'cvs199', 'cvs200']);
 const droppedKeys = new Set();
 
 /** The first free `${prefix}N` from `start`, or null; adds it to `used`. */

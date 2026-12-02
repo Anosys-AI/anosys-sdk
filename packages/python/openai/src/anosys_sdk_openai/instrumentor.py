@@ -45,6 +45,7 @@ from traceai_openai import OpenAIInstrumentor
 
 from anosys_sdk_core.config import resolve_api_key
 from anosys_sdk_core.decorators import setup_api
+from anosys_sdk_core.session import install_session_processor
 from anosys_sdk_core.capture import accepts_span, current_app_level, prepare_app_record, resolve_app_level, user_context_value
 from anosys_sdk_core.privacy import METADATA, OFF
 from anosys_sdk_core.transport import send_app_record
@@ -156,6 +157,8 @@ def setup_tracing(
             set_global = True
 
         trace_provider.add_span_processor(span_processor)
+        # stamp the web session (pixel 1.0.5 baggage) on every span of a request
+        install_session_processor(trace_provider)
 
         if set_global:
             trace.set_tracer_provider(trace_provider)

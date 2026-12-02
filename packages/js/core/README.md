@@ -17,3 +17,23 @@ Shared building blocks for every AnoSys Node.js package. You normally don't inst
 - **Secret scrubbing** (`scrubSecrets`): a best-effort removal of API keys and tokens.
 
 Python equivalent: `anosys-sdk-core` on PyPI (`anosys_sdk_core.privacy`, `.transport`, `.encryption`). Both produce identical output.
+
+## Link web sessions to agent traces
+
+The Anosys web pixel (1.0.5 or later) sends its session id on your app's own requests as
+`baggage: anosys.app_session=<id>`. Every Anosys logger registers `AnosysSessionSpanProcessor`,
+which puts that id on each span the request produces.
+
+If your server doesn't run OpenTelemetry HTTP instrumentation, add the middleware:
+
+```js
+const { anosysSessionMiddleware, withSession, sessionFromHeaders } = require('anosys-sdk-core');
+
+app.use(anosysSessionMiddleware());   // Express / Connect
+// any other server: withSession(sessionFromHeaders(req.headers.baggage), () => handle(req))
+```
+
+The id is random, rotates with the web session and is not personal data. Structural ids
+(`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, ...) are also sent in `cvs197`, so they
+are kept at the `metadata` collection level.
+
