@@ -7,7 +7,7 @@ import { resolveApiKey, log } from './config.js';
 import { setupApi } from './decorators.js';
 import { span2json, extractOtelSpanInfo } from './mapping.js';
 import { safeSerialize, cleanNulls } from './utils.js';
-import { acceptsSpan, APP_METADATA_STRING_COLUMNS, currentAppLevel, FULL, OFF, prepareAppRecord, redactPii, resolveAppLevel, sendAppRecord, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
+import { acceptsSpan, addStructural, ownsSpan, APP_METADATA_STRING_COLUMNS, currentAppLevel, FULL, OFF, prepareAppRecord, redactPii, resolveAppLevel, sendAppRecord, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
 
 // Spans this exporter owns; everything else on a shared provider is left alone
 const AGENTS_SCOPES = ['@opentelemetry/instrumentation-openai', 'openai-agents', '@openai/agents'];
@@ -59,9 +59,9 @@ export class AnosysHttpExporter {
 
   async export(spans, resultCallback) {
     for (const span of spans) {
-      if (!acceptsSpan(span, AGENTS_SCOPES, AGENTS_SYSTEMS)) continue;
+      if (!ownsSpan(span, acceptsSpan(span, AGENTS_SCOPES, AGENTS_SYSTEMS), this)) continue;
       try {
-        const data = extractOtelSpanInfo(span);
+        const data = addStructural(extractOtelSpanInfo(span), span);
         let cleaned = dropUncaptured(cleanNulls(data) ?? {});
         if (_piiRedaction) cleaned = redactContent(cleaned);
         try {

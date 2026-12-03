@@ -6,7 +6,7 @@ import { resolveApiKey, log } from './config.js';
 import { setupApi } from './decorators.js';
 import { spanToJson } from './genai.js';
 import { extractSpanInfo, isAnthropicSpan } from './hooks.js';
-import { currentAppLevel, FULL, OFF, prepareAppRecord, resolveAppLevel, scopeName, sendAppRecord, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
+import { addStructural, currentAppLevel, ownsSpan, FULL, OFF, prepareAppRecord, resolveAppLevel, scopeName, sendAppRecord, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
 
 // Read by the Anthropic SDK when a client is constructed
 export const CONTENT_MODE_ENV = 'ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE';
@@ -43,9 +43,9 @@ export class AnosysHttpExporter {
 
   async export(spans, resultCallback) {
     for (const span of spans) {
-      if (!this._acceptsSpan(scopeName(span), span.attributes ?? {})) continue;
+      if (!ownsSpan(span, this._acceptsSpan(scopeName(span), span.attributes ?? {}), this)) continue;
       try {
-        const data = this._extract(spanToJson(span));
+        const data = addStructural(this._extract(spanToJson(span)), span);
 
         // Attach user context if available
         try {

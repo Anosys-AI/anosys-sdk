@@ -27,7 +27,7 @@ from opentelemetry.sdk.trace.export import (
 from anosys_sdk_core.config import resolve_api_key
 from anosys_sdk_core.decorators import setup_api
 from anosys_sdk_core.session import install_session_processor
-from anosys_sdk_core.capture import current_app_level, prepare_app_record, resolve_app_level, user_context_value
+from anosys_sdk_core.capture import current_app_level, owns_span, prepare_app_record, resolve_app_level, user_context_value
 from anosys_sdk_core.privacy import FULL, OFF
 from anosys_sdk_core.transport import send_app_record
 from anosys_sdk_claude_agents.hooks import extract_span_info
@@ -49,8 +49,9 @@ class AnosysHttpExporter(SpanExporter):
     """
     Custom exporter to send Claude Agent SDK spans to AnoSys API.
 
-    Only spans of this package's instrumentation scope are exported, so
-    attaching it to a shared provider does not duplicate other integrations.
+    Only spans of this package's instrumentation scope, and App Graph checkpoints no other
+    exporter has claimed, are exported, so attaching it to a shared provider does not
+    duplicate other integrations.
     """
 
     def __init__(self, get_user_context: Optional[Callable] = None):
@@ -62,7 +63,7 @@ class AnosysHttpExporter(SpanExporter):
 
         for span in spans:
             scope = getattr(span, "instrumentation_scope", None)
-            if not scope or scope.name != CLAUDE_AGENTS_SCOPE:
+            if not owns_span(span, bool(scope) and scope.name == CLAUDE_AGENTS_SCOPE, self):
                 continue
             try:
                 span_json = json.loads(span.to_json(indent=2))

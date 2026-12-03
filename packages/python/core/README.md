@@ -73,7 +73,7 @@ use `contextvars.copy_context().run`). The id is random, rotates with the web se
 not personal data. Values that aren't `[A-Za-z0-9-]{8,64}` are ignored.
 
 Structural ids (`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, `anosys.workflow_id`,
-`anosys.mode`, `anosys.env`, `service.version`) are also sent in `cvs197` as compact JSON, so they
+`anosys.mode`, `anosys.env`, `service.version` and the App Graph labels) are also sent in `cvs197` as compact JSON, so they
 are kept at the `metadata` collection level, where attribute blobs are dropped.
 
 ## API Reference

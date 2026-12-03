@@ -35,6 +35,8 @@ a denylist: a new attribute stays out until it is listed here.
 import json
 import logging
 import os
+import threading
+from collections import OrderedDict
 from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 from anosys_sdk_core.privacy import (
@@ -79,6 +81,12 @@ STRUCTURAL_KEYS = (
     "anosys.app_session",
     "anosys.node_id",
     "anosys.workflow_id",
+    "anosys.layer",
+    "anosys.node_type",
+    "anosys.edge_type",
+    "anosys.parallel_group",
+    "anosys.discovery_run_id",
+    "anosys.discovery_seq",
     "anosys.mode",
     "anosys.env",
     "service.version",
@@ -275,3 +283,42 @@ def accepts_span(span: Any, scope_prefixes: Iterable[str], systems: Iterable[str
     attrs = getattr(span, "attributes", None) or {}
     system = str(attrs.get("gen_ai.system") or attrs.get("llm.system") or attrs.get("gen_ai.provider.name") or "").lower()
     return system in set(systems)
+
+
+# The attribute that marks a span the app's developer created for Anosys (an App Graph
+# checkpoint). Only the app sets it; ``anosys.app_session`` is stamped on every span of a
+# request and must never select a span.
+CHECKPOINT_KEY = "anosys.node_id"
+_CLAIM_LIMIT = 10_000
+_claims: "OrderedDict[Tuple[int, int], int]" = OrderedDict()
+_claims_lock = threading.Lock()
+
+
+def is_checkpoint(span: Any) -> bool:
+    """A developer's App Graph checkpoint that no provider's integration owns."""
+    attrs = getattr(span, "attributes", None) or {}
+    if not attrs.get(CHECKPOINT_KEY):
+        return False
+    return not (attrs.get("gen_ai.system") or attrs.get("llm.system") or attrs.get("gen_ai.provider.name"))
+
+
+def owns_span(span: Any, native: bool, owner: Any) -> bool:
+    """
+    Whether exporter ``owner`` sends ``span``. ``native`` is the integration's own rule.
+
+    Checkpoints belong to the app, not to a provider, so any exporter may send them; with
+    several AnoSys loggers on one tracer provider the first to see a checkpoint claims it,
+    so it is sent exactly once.
+    """
+    try:
+        if not is_checkpoint(span):
+            return native
+        context = span.get_span_context()
+        key = (context.trace_id, context.span_id)
+    except Exception:
+        return native  # a malformed span must not stop the rest of the batch
+    with _claims_lock:
+        holder = _claims.setdefault(key, id(owner))
+        while len(_claims) > _CLAIM_LIMIT:
+            _claims.popitem(last=False)
+    return holder == id(owner)

@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { resolveApiKey, log } from './config.js';
 import { setupApi } from './decorators.js';
 import { extractSpanInfo } from './hooks.js';
-import { acceptsSpan, currentAppLevel, FULL, METADATA, OFF, prepareAppRecord, resolveAppLevel, sendAppRecord, spanToJson, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
+import { acceptsSpan, addStructural, ownsSpan, currentAppLevel, FULL, METADATA, OFF, prepareAppRecord, resolveAppLevel, sendAppRecord, spanToJson, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
 
 // Spans this exporter owns; everything else on a shared provider is left alone
 const OPENAI_SCOPES = ['@opentelemetry/instrumentation-openai', 'openinference.instrumentation.openai'];
@@ -174,10 +174,10 @@ export class AnosysHttpExporter {
 
   async export(spans, resultCallback) {
     for (const span of spans) {
-      if (!acceptsSpan(span, OPENAI_SCOPES, OPENAI_SYSTEMS)) continue;
+      if (!ownsSpan(span, acceptsSpan(span, OPENAI_SCOPES, OPENAI_SYSTEMS), this)) continue;
       try {
         const spanJson = spanToJson(span);
-        const data = extractSpanInfo(spanJson);
+        const data = addStructural(extractSpanInfo(spanJson), span);
 
         // Attach user context if available
         try {

@@ -32,6 +32,20 @@ describe('openai JS exporter, BridgeLogger, patchOpenAI & logger lifecycle', () 
     if (prevUrl === undefined) delete process.env.ANOSYS_API_URL; else process.env.ANOSYS_API_URL = prevUrl;
   });
 
+  it('sends App Graph checkpoints (anosys.node_id) with their ids, and no other foreign span', async () => {
+    posted = [];
+    const exporter = new AnosysHttpExporter(null, { getLevel: () => FULL, getUrl: () => 'https://example.invalid/ingest' });
+    const foreign = (id, attributes) => ({
+      name: id, instrumentationScope: { name: 'shop' }, attributes, events: [], resource: { attributes: {} },
+      spanContext: () => ({ traceId: 'tc', spanId: id }), startTime: [1700000000, 0], endTime: [1700000001, 0],
+    });
+    await exporter.export([foreign('create order', { 'anosys.node_id': 'api.orders.create' }), foreign('db', { 'db.system': 'postgres' })], () => {});
+    await flushAppRecords();
+    assert.equal(posted.length, 1);
+    assert.equal(JSON.parse(posted[0].payload.cvs197)['anosys.node_id'], 'api.orders.create');
+    posted = [];
+  });
+
   it('AnosysHttpExporter filters non-OpenAI spans, attaches userContext, and handles errors', async () => {
     const exporter = new AnosysHttpExporter(
       () => ({ session_id: 'oai-sess', token: 'tok' }),

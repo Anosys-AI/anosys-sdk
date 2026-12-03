@@ -45,6 +45,7 @@ from anosys_sdk_core.capture import (
     resolve_app_level,
     strip_content,
     accepts_span,
+    owns_span,
     user_context_value,
 )
 from anosys_sdk_core.privacy import (
@@ -153,6 +154,7 @@ __all__ = [
     "strip_content",
     "user_context_value",
     "accepts_span",
+    "owns_span",
     "CONSENT_FIELD",
     "CONSENT_COLUMN",
     "consent_value",

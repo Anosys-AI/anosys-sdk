@@ -49,6 +49,12 @@ const STRUCTURAL_KEYS = [
   'anosys.app_session',
   'anosys.node_id',
   'anosys.workflow_id',
+  'anosys.layer',
+  'anosys.node_type',
+  'anosys.edge_type',
+  'anosys.parallel_group',
+  'anosys.discovery_run_id',
+  'anosys.discovery_seq',
   'anosys.mode',
   'anosys.env',
   'service.version',
@@ -146,6 +152,18 @@ function stripContent(record, allowed = APP_METADATA_STRING_COLUMNS) {
   return result;
 }
 
+/**
+ * Set the structural column from the span itself. Not every integration stores span
+ * attributes in a column of their own, so the record alone may not hold them.
+ */
+function addStructural(record, span) {
+  try {
+    const value = structuralValue({ attributes: span.attributes ?? {}, otel_resource: span.resource?.attributes ?? {} });
+    if (value) record[STRUCTURAL_COLUMN] = value;
+  } catch { /* a malformed span keeps its record */ }
+  return record;
+}
+
 /** Apply `level` to one outgoing app record: null at off, content-free at metadata. */
 function finalizeAppRecord(record, level, extraAllowed = []) {
   if (level === OFF) return null;
@@ -212,8 +230,44 @@ function userContextValue(ctx) {
   return JSON.stringify({ session_id: ctx.session_id ?? 'unknown_session', token: ctx.token ?? null });
 }
 
+/**
+ * The attribute that marks a span the app's developer created for Anosys (an App Graph
+ * checkpoint). Only the app sets it; `anosys.app_session` is stamped on every span of a
+ * request and must never select a span.
+ */
+const CHECKPOINT_KEY = 'anosys.node_id';
+const CLAIM_LIMIT = 10000;
+const claims = new Map();
+
+/** A developer's App Graph checkpoint that no provider's integration owns. */
+function isCheckpoint(span) {
+  const a = span?.attributes ?? {};
+  return Boolean(a[CHECKPOINT_KEY]) && !(a['gen_ai.system'] || a['llm.system'] || a['gen_ai.provider.name']);
+}
+
+/**
+ * Whether exporter `owner` sends `span`; `native` is the integration's own rule. Checkpoints
+ * belong to the app, so any exporter may send them: with several AnoSys loggers on one
+ * provider the first to see a checkpoint claims it, so it is sent exactly once.
+ */
+function ownsSpan(span, native, owner) {
+  try {
+    if (!isCheckpoint(span)) return native;
+    const ctx = span.spanContext();
+    const key = `${ctx.traceId}:${ctx.spanId}`;
+    if (!claims.has(key)) {
+      claims.set(key, owner);
+      if (claims.size > CLAIM_LIMIT) claims.delete(claims.keys().next().value);
+    }
+    return claims.get(key) === owner;
+  } catch {
+    return native; // a malformed span must not stop the rest of the batch
+  }
+}
+
 module.exports = {
   acceptsSpan,
+  ownsSpan,
   USER_CONTEXT_COLUMN,
   userContextValue,
   APP_SOURCE,
@@ -227,4 +281,5 @@ module.exports = {
   STRUCTURAL_COLUMN,
   STRUCTURAL_KEYS,
   structuralValue,
+  addStructural,
 };

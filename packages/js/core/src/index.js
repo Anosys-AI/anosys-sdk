@@ -85,8 +85,10 @@ exports.prepareAppRecord = capture.prepareAppRecord;
 exports.currentAppLevel = capture.currentAppLevel;
 exports.userContextValue = capture.userContextValue;
 exports.acceptsSpan = capture.acceptsSpan;
+exports.ownsSpan = capture.ownsSpan;
 exports.STRUCTURAL_COLUMN = capture.STRUCTURAL_COLUMN;
 exports.structuralValue = capture.structuralValue;
+exports.addStructural = capture.addStructural;
 
 const session = require('./session.js');
 exports.SESSION_KEY = session.SESSION_KEY;

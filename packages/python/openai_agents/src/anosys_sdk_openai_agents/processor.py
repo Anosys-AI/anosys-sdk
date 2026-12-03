@@ -49,7 +49,7 @@ from agents import TracingProcessor
 from anosys_sdk_core.config import resolve_api_key
 from anosys_sdk_core.decorators import setup_api
 from anosys_sdk_core.context import clean_contextvars
-from anosys_sdk_core.capture import accepts_span, current_app_level, prepare_app_record, resolve_app_level, user_context_value
+from anosys_sdk_core.capture import accepts_span, current_app_level, owns_span, prepare_app_record, resolve_app_level, user_context_value
 from anosys_sdk_core.privacy import FULL, OFF
 from anosys_sdk_core.transport import send_app_record
 from anosys_sdk_openai_agents.mapping import span2json, extract_otel_span_info
@@ -115,7 +115,7 @@ class AnosysHttpExporter(SpanExporter):
         global _log_api_url
         
         for span in spans:
-            if not accepts_span(span, AGENTS_SCOPES, AGENTS_SYSTEMS):
+            if not owns_span(span, accepts_span(span, AGENTS_SCOPES, AGENTS_SYSTEMS), self):
                 continue
             try:
                 data = extract_otel_span_info(span)
