@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { randomBytes } = require('node:crypto');
-const { parseArgs } = require('node:util');
+const { parseArgs, parseEnv } = require('node:util');
 
 const { currentAppLevel, prepareAppRecord } = require('../capture.js');
 const { fetchApiKeyInfo, isDryRun } = require('../config.js');
@@ -185,6 +185,18 @@ const COMMANDS = {
   map: { options: { 'dry-run': { type: 'boolean' } }, run: (values, [file = 'anosys-map.json']) => sendMap(file, values) },
 };
 
+// Like the Python package: only these are read from a file, so a file can't change where consent or data is kept.
+const ENV_FILE_KEYS = ['ANOSYS_API_KEY', 'ANOSYS_API_URL', 'ANOSYS_RESOLVER_URL'];
+
+/** The app's own key and address from `.env` in this folder, for what the environment doesn't set. */
+function readEnvFile() {
+  try {
+    for (const [name, value] of Object.entries(parseEnv(fs.readFileSync('.env', 'utf8')))) {
+      if (ENV_FILE_KEYS.includes(name) && value && process.env[name] === undefined) process.env[name] = value;
+    }
+  } catch { /* no file, or a Node version without parseEnv */ }
+}
+
 async function main(argv) {
   process.env.ANOSYS_LOG_LEVEL = 'silent'; // the commands say themselves what went wrong
   const [name, ...rest] = argv;
@@ -195,6 +207,7 @@ async function main(argv) {
     parsed = parseArgs({ args: rest, allowPositionals: true, options: { help: { type: 'boolean', short: 'h' }, ...command.options } });
   } catch (e) { console.log(`${e.message}\n\n${USAGE}`); return 2; }
   if (parsed.values.help) { console.log(USAGE); return 0; }
+  readEnvFile();
   return command.run(parsed.values, parsed.positionals);
 }
 

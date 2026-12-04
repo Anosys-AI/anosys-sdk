@@ -638,6 +638,14 @@ def test_doctor(run, server):
     assert attributes(server.records[0])["anosys.env"] == "test"
 
 
+def test_commands_read_the_env_file(run, server, tmp_path):
+    assert "ANOSYS_API_KEY is not set" in run(None, "doctor", ANOSYS_API_URL=None)[1]
+    (tmp_path / ".env").write_text("ANOSYS_API_KEY=from-file\nANOSYS_ENABLED=false\n")
+    _, out, _ = run(None, "doctor", ANOSYS_API_URL=None)
+    assert "ANOSYS_API_KEY is not set" not in out and "from-file" not in out
+    assert "FIX   ANOSYS_ENABLED" not in out  # only the key and the addresses are read from the file
+
+
 def test_map_command(run, server, tmp_path):
     file, rows = CASES["map"]["file"], CASES["map"]["rows"]["structure"]
     target = tmp_path / "anosys-map.json"

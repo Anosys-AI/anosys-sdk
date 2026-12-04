@@ -282,6 +282,13 @@ describe('anosys-xray command', () => {
     try { await fn(`http://127.0.0.1:${server.address().port}/ingest`, records, methods); } finally { server.close(); server.closeAllConnections(); }
   }
 
+  it('commands read the .env file', { skip: !OTEL }, async () => {
+    const dir = folder();
+    fs.writeFileSync(path.join(dir, '.env'), 'ANOSYS_API_KEY=from-file\nOTHER=1\n');
+    const { stdout } = await cli(['doctor'], {}, dir);
+    assert.doesNotMatch(stdout, /ANOSYS_API_KEY is not set|from-file/);
+  });
+
   it('doctor: what to fix, never the key', { skip: !OTEL }, async () => {
     const missing = await cli(['doctor']);
     assert.equal(missing.code, 1);
