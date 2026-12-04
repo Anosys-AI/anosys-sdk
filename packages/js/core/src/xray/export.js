@@ -6,6 +6,7 @@ const {
   CHECKPOINT_KEY, STRUCTURAL_COLUMN, currentAppLevel, isSkipped, ownsSpan, prepareAppRecord, skipSpan, structuralValue,
 } = require('../capture.js');
 const { createLogger, resolveApiKey } = require('../config.js');
+const { appSwitch } = require('../privacy.js');
 const { keepQuiet, propagates } = require('../propagation.js');
 const { withoutSession } = require('../session.js');
 const { SPAN_KINDS, STATUS_CODES, scopeName } = require('../spans.js');
@@ -51,10 +52,26 @@ const SAFE_RESOURCE = /^(service\.|telemetry\.sdk\.|deployment\.environment)/;
 const AI_SCOPE = /openai|anthropic|claude|traceai|openinference|gen_?ai|langchain|llama/i;
 const AI_KEYS = ['gen_ai.system', 'gen_ai.provider.name', 'gen_ai.operation.name', 'llm.system', 'fi.span.kind', 'openinference.span.kind'];
 
+const KIND_KEYS = ['gen_ai.span.kind', 'fi.span.kind', 'openinference.span.kind'];
+const HTTP_SCOPES = new Set([`${CONTRIB}http`, `${CONTRIB}undici`]);
+
 const attributesOf = (span) => span?.attributes ?? {};
 const parentOf = (span) => span?.parentSpanContext?.spanId ?? span?.parentSpanId ?? null;
 const ms = ([seconds, nanos]) => seconds * 1e3 + nanos / 1e6;
 const isAi = (span) => AI_SCOPE.test(scopeName(span)) || AI_KEYS.some((k) => attributesOf(span)[k]);
+
+/** One call to a model, as opposed to an agent or a tool. */
+function isAiCall(span) {
+  const a = attributesOf(span);
+  const kind = KIND_KEYS.map((k) => a[k]).find(Boolean);
+  if (kind) return ['LLM', 'EMBEDDING'].includes(String(kind).toUpperCase());
+  return ['chat', 'text_completion', 'generate_content', 'embeddings'].includes(a['gen_ai.operation.name']);
+}
+
+function failed(span) {
+  const a = attributesOf(span);
+  return span.status?.code === 2 || Boolean(a['error.type']) || (a['http.response.status_code'] || a['http.status_code']) >= 400;
+}
 
 /** Whether xRay (or a provider logger) sends this span: its children may name it as their parent. */
 function isSent(span) {
@@ -107,6 +124,7 @@ class XrayExporter {
       } catch (e) { log.debug(`Skipped a span (${e?.name})`); }
     }
     this._waiting = this._waiting.slice(-QUEUE_SIZE);
+    if (appSwitch()) this._waiting = [];
     const now = Date.now();
     if (!this._waiting.length || now < this._retryAt || (this._deadline && now >= this._deadline)) return;
     const timeout = this._deadline ? Math.min(TIMEOUT, Math.max(0.5, (this._deadline - now) / 1000)) : TIMEOUT;
@@ -164,6 +182,7 @@ class XrayProcessor {
   constructor(exporter, identity, BatchSpanProcessor) {
     this._xray = exporter;
     this._identity = identity;
+    this._modelRequests = new WeakSet(); // HTTP spans inside an AI call
     this._batch = new BatchSpanProcessor(exporter, {
       maxQueueSize: QUEUE_SIZE, scheduledDelayMillis: 2000, maxExportBatchSize: BATCH_SIZE,
     });
@@ -176,7 +195,8 @@ class XrayProcessor {
 
   _start(span, parentContext) {
     const { spanId } = span.spanContext();
-    if (!isSent(span)) { skipSpan(spanId, parentOf(span)); return; }
+    if (appSwitch() || !isSent(span)) { skipSpan(spanId, parentOf(span)); return; }
+    if (HTTP_SCOPES.has(scopeName(span)) && isAiCall(otelApi().trace.getSpan(parentContext))) this._modelRequests.add(span);
     const own = scopeName(span) === TRACER_NAME;
     if (own) {
       ownsSpan(span, true, this._xray); // claimed now, so no provider logger sends it as an AI call
@@ -195,7 +215,13 @@ class XrayProcessor {
   }
 
   onEnding() {}
-  onEnd(span) { try { this._batch.onEnd(span); } catch { /* never break the app */ } }
+  onEnd(span) {
+    try {
+      // the AI call itself is recorded; a failure may be a retry it hides
+      if (this._modelRequests.has(span) && !failed(span)) skipSpan(span.spanContext().spanId, parentOf(span));
+      else this._batch.onEnd(span);
+    } catch { /* never break the app */ }
+  }
   forceFlush() { return this._batch.forceFlush(); }
   shutdown() { return this._batch.shutdown(); }
 }

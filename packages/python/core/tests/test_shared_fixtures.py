@@ -16,7 +16,7 @@ from anosys_sdk_core.util.batching import assign
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures"
 CASES = json.loads((FIXTURES / "privacy_cases.json").read_text())
 MAPPINGS = json.loads((FIXTURES / "mappings.json").read_text())
-ENV_VARS = ("ANOSYS_DISABLE", "ANOSYS_COLLECTION_LEVEL", "REDACTION")
+ENV_VARS = ("ANOSYS_DISABLE", "ANOSYS_ENABLED", "ANOSYS_COLLECTION_LEVEL", "REDACTION")
 
 
 @pytest.fixture

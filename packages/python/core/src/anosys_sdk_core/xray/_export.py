@@ -11,13 +11,14 @@ from urllib.parse import urlsplit
 from opentelemetry import propagate, trace
 from opentelemetry.propagators.textmap import TextMapPropagator, default_getter, default_setter
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanKind, StatusCode
 
 from anosys_sdk_core.capture import (
     CHECKPOINT_KEY, STRUCTURAL_COLUMN, current_app_level, is_skipped, owns_span, prepare_app_record, skip_span,
     structural_value,
 )
 from anosys_sdk_core.config import resolve_api_key
+from anosys_sdk_core.privacy import app_switch
 from anosys_sdk_core.session import propagates
 from anosys_sdk_core.transport import send_records
 from anosys_sdk_core.util.suppress import suppressed
@@ -58,6 +59,10 @@ _AI_KEYS = ("gen_ai.system", "gen_ai.provider.name", "gen_ai.operation.name", "l
             "openinference.span.kind")
 
 
+_KIND_KEYS = ("gen_ai.span.kind", "fi.span.kind", "openinference.span.kind")
+_HTTP_SCOPE = re.compile(re.escape(CONTRIB) + r"(requests|httpx2?|urllib3?|aiohttp_client)\b")
+
+
 def scope_of(span: Any) -> str:
     scope = getattr(span, "instrumentation_scope", None)
     return getattr(scope, "name", "") or ""
@@ -66,6 +71,21 @@ def scope_of(span: Any) -> str:
 def is_ai(span: Any) -> bool:
     attributes = getattr(span, "attributes", None) or {}
     return bool(_AI_SCOPE.search(scope_of(span))) or any(attributes.get(k) for k in _AI_KEYS)
+
+
+def is_ai_call(span: Any) -> bool:
+    """One call to a model, as opposed to an agent or a tool."""
+    attributes = getattr(span, "attributes", None) or {}
+    kind = next((attributes[k] for k in _KIND_KEYS if attributes.get(k)), None)
+    if kind:
+        return str(kind).upper() in ("LLM", "EMBEDDING")
+    return attributes.get("gen_ai.operation.name") in ("chat", "text_completion", "generate_content", "embeddings")
+
+
+def failed(span: Any) -> bool:
+    attributes = span.attributes or {}
+    status = attributes.get("http.response.status_code") or attributes.get("http.status_code") or 0
+    return span.status.status_code == StatusCode.ERROR or bool(attributes.get("error.type")) or int(status) >= 400
 
 
 def is_sent(span: Any) -> bool:
@@ -112,6 +132,8 @@ class XrayExporter(SpanExporter):
         self._send()
 
     def _send(self) -> None:
+        if app_switch():
+            self._waiting.clear()
         now = time.monotonic()
         if not self._waiting or now < self._retry_at or (self._deadline and now >= self._deadline):
             return
@@ -187,6 +209,7 @@ class XrayProcessor(BatchSpanProcessor):
                          max_export_batch_size=BATCH_SIZE)
         self._xray = exporter
         self._identity = identity
+        self._model_requests: Dict[int, Optional[int]] = {}  # open HTTP spans inside an AI call -> their parent
 
     def on_start(self, span: Any, parent_context: Any = None) -> None:
         try:
@@ -201,9 +224,11 @@ class XrayProcessor(BatchSpanProcessor):
         if _SERVER_SCOPE.match(scope) and scope_of(outer) == TRACER_NAME:
             skip_span(span.context.span_id, parent_id)  # the app's server instrumentation, inside our request span
             return
-        if not is_sent(span):
+        if app_switch() or not is_sent(span):
             skip_span(span.context.span_id, parent_id)
             return
+        if _HTTP_SCOPE.match(scope) and (is_ai_call(outer) or parent_id in self._model_requests):
+            self._model_requests[span.context.span_id] = parent_id
         if scope == TRACER_NAME:
             owns_span(span, True, self._xray)  # claimed now, so no provider logger sends it as an AI call
             if span.kind == SpanKind.SERVER and getattr(outer, "kind", None) == SpanKind.SERVER:
@@ -218,6 +243,12 @@ class XrayProcessor(BatchSpanProcessor):
 
     def on_end(self, span: Any) -> None:
         try:
+            span_id = span.context.span_id
+            if span_id in self._model_requests:
+                parent_id = self._model_requests.pop(span_id)
+                if not failed(span):  # the AI call itself is recorded; a failure may be a retry it hides
+                    skip_span(span_id, parent_id)
+                    return
             super().on_end(span)
         except Exception:
             pass

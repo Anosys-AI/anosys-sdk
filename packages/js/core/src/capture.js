@@ -9,14 +9,14 @@
  * per-user consent file; their records say `<level>;app` in cvs198 and never claim
  * a policy acceptance. The coding-agent hooks keep `privacy.effectiveLevel`.
  *
- * Precedence (strongest first): ANOSYS_DISABLE=1 -> off; project `.anosys` file
+ * Precedence (strongest first): ANOSYS_DISABLE=1 or ANOSYS_ENABLED=false -> off; project `.anosys` file
  * (ceiling, only lowers); explicit argument; ANOSYS_COLLECTION_LEVEL; default full.
  *
  * At `metadata` only numbers, booleans and an allowlist of descriptive string
  * columns are sent; every other string, array or object is dropped.
  */
 
-const { CONSENT_COLUMN, FULL, METADATA, OFF, RANK, normalize, projectLevel } = require('./privacy.js');
+const { CONSENT_COLUMN, FULL, METADATA, OFF, RANK, appSwitch, normalize, projectLevel } = require('./privacy.js');
 const { encryptPayload } = require('./encryption.js');
 
 const APP_SOURCE = 'app';
@@ -122,9 +122,8 @@ function normalizeExplicit(level) {
 
 /** The level an application SDK collects at, and where it came from. */
 function resolveAppLevel(explicit = null, cwd = null) {
-  if (['1', 'true', 'yes'].includes(String(process.env.ANOSYS_DISABLE || '').trim().toLowerCase())) {
-    return { level: OFF, source: 'ANOSYS_DISABLE' };
-  }
+  const off = appSwitch();
+  if (off) return { level: OFF, source: off };
   let level = null;
   let source = null;
   for (const [candidate, name] of [
@@ -188,7 +187,7 @@ function joinSentParent(record) {
 
 /** Apply `level` to one outgoing app record: null at off, content-free at metadata. */
 function finalizeAppRecord(record, level, extraAllowed = []) {
-  if (level === OFF) return null;
+  if (level === OFF || appSwitch()) return null; // the caller's level may date from when the app started
   record = joinSentParent(record);
   const structural = record[STRUCTURAL_COLUMN] ? null : structuralValue(record);
   if (structural) record = { ...record, [STRUCTURAL_COLUMN]: structural };
@@ -224,7 +223,7 @@ let cached = null;
 /** resolveAppLevel() for code without an explicit setting, cached per environment and folder. */
 function currentAppLevel(cwd = null) {
   const folder = cwd || process.cwd();
-  const key = `${process.env.ANOSYS_DISABLE || ''}|${process.env.ANOSYS_COLLECTION_LEVEL || ''}|${folder}`;
+  const key = `${appSwitch()}|${process.env.ANOSYS_COLLECTION_LEVEL || ''}|${folder}`;
   if (!cached || cached.key !== key) cached = { key, value: resolveAppLevel(null, folder) };
   return cached.value;
 }

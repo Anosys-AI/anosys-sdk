@@ -209,6 +209,30 @@ describe('xray in an app', { skip: !OTEL }, () => {
     });
   }
 
+  it('a model request is recorded once, unless it failed', { skip: !CLIENTS }, async () => {
+    const { records } = await app('model');
+    const calls = records.filter((r) => r.otel_kind === 'CLIENT');
+    assert.deepEqual(calls.map((r) => r.otel_status_code), ['ERROR', 'ERROR', 'UNSET']);
+  });
+
+  for (const [folder, name, scope] of [
+    ['openai', 'AnosysOpenAILogger', '@opentelemetry/instrumentation-openai'],
+    ['openai-agents', 'AnosysOpenAIAgentsLogger', '@opentelemetry/instrumentation-openai'],
+    ['anthropic', 'AnosysAnthropicLogger', 'com.anthropic.sdk.node'],
+    ['claude-agents', 'AnosysClaudeAgentsLogger', 'anosys.claude_agents'],
+  ]) {
+    it(`ANOSYS_ENABLED switches ${name}`, { skip: !installed(`anosys-sdk-${folder}/package.json`) && !installed(`anosys-sdk-${folder}`) }, async () => {
+      const file = `../../${folder}/src/index.js`;
+      const off = await app('toggle', [file, name, scope, 'false'], { ANOSYS_ENABLED: 'false' });
+      assert.equal(off.result, 'NoopTracerProvider');
+      assert.deepEqual([off.uploads, off.stderr], [[], '']);
+      const { records, stderr } = await app('toggle', [file, name, scope, 'true', 'false', 'on']);
+      const sent = JSON.stringify(records);
+      assert.ok(['fn.a.true', 'fn.a.on', 'ai true', 'ai on'].every((n) => sent.includes(n)), sent + stderr);
+      assert.ok(!sent.includes('.false') && !sent.includes('ai false'));
+    });
+  }
+
   it('joins an existing provider; records under an unsent span join its parent', async () => {
     const { on, result, records } = await app('logger', [], { OWN_PROVIDER: '1' });
     assert.deepEqual(on, [true, true]);
@@ -230,7 +254,11 @@ describe('xray in an app', { skip: !OTEL }, () => {
       assert.deepEqual(got.result[0], [200, '{"id":"42secret"}']);
       assert.equal(got.uploads.length, 0);
       const lines = got.stderr.split('\n').filter((l) => l.includes('xRay'));
-      assert.equal(lines.length, name === 'no key' ? 1 : 0);
+      assert.equal(lines.length, 0);
+      if (name === 'no key') {
+        const { stderr, stdout } = await run('xray.app.cjs', ['exit'], { ...env, ANOSYS_LOG_LEVEL: 'info' });
+        assert.equal(`${stdout}${stderr}`.split('xRay is off: ANOSYS_API_KEY is not set').length, 2);
+      }
     });
   }
 });
@@ -272,7 +300,10 @@ describe('anosys-xray command', () => {
 
   it('doctor sends a record only when asked', { skip: !OTEL }, async () => {
     await withServer(async (url, records, methods) => {
-      assert.equal((await cli(['doctor'], { ANOSYS_API_URL: url })).code, 0);
+      const { code, stdout } = await cli(['doctor'], { ANOSYS_API_URL: url, ANOSYS_API_KEY: 'made-up' });
+      assert.equal(code, 0);
+      assert.match(stdout, /^NOTE +ANOSYS_API_URL sets a custom address; the key was not checked$/m);
+      assert.doesNotMatch(stdout, /key works/);
       assert.deepEqual([methods, records.length], [['HEAD'], 0]);
       assert.equal((await cli(['doctor', '--send-test'], { ANOSYS_API_URL: url })).code, 0);
       assert.equal(attributes(records[0])['anosys.env'], 'test');
@@ -294,6 +325,13 @@ describe('anosys-xray command', () => {
       const aliases = JSON.parse(fs.readFileSync(path.join(dir, 'anosys-aliases.json')));
       for (const record of records) assert.ok(aliases[record.otel_name].id);
     });
+  });
+
+  it('map says in one line that AnoSys is unreachable', async () => {
+    const { code, stdout, stderr } = await cli(['map'], { ANOSYS_API_URL: 'http://127.0.0.1:9/x' }, folder(CASES.map.file));
+    assert.equal(code, 1);
+    assert.deepEqual([stdout.trim().split('\n').length, stderr], [2, '']);
+    assert.match(stdout, /can't be reached/);
   });
 
   it('map explains a bad file, and unknown commands print the usage', async () => {

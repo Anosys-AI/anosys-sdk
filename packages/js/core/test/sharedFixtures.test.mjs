@@ -15,7 +15,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.resolve(here, '../../../fixtures');
 const CASES = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'privacy_cases.json')));
 const MAPPINGS = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'mappings.json')));
-const ENV_VARS = ['ANOSYS_DISABLE', 'ANOSYS_COLLECTION_LEVEL', 'REDACTION'];
+const ENV_VARS = ['ANOSYS_DISABLE', 'ANOSYS_ENABLED', 'ANOSYS_COLLECTION_LEVEL', 'REDACTION'];
 
 let dir;
 function setup(c) {

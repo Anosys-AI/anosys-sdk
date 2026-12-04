@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from anosys_sdk_core.privacy import app_switch
 from anosys_sdk_core.util.suppress import suppressed
 
 logger = logging.getLogger(__name__)
@@ -165,8 +166,8 @@ def post_record(url: str, record: Dict[str, Any], timeout: float = 5,
     the response, or None when the record had to be dropped. Used by the
     application SDKs, which send one span or call per request.
     """
-    if not url or is_dry_run():
-        return None  # no ingestion endpoint (missing or unresolvable API key), or a dry run
+    if not url or is_dry_run() or app_switch():
+        return None  # no ingestion endpoint (missing or unresolvable API key), a dry run, or switched off
     fitted = fit_record(record)
     if fitted is None:
         return None

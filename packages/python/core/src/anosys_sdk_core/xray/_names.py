@@ -27,7 +27,7 @@ EDGE_TYPES = frozenset({
 # Client libraries whose standard instrumentor is turned on when it is installed
 CLIENT_INSTRUMENTORS = frozenset({
     "requests", "httpx", "httpx2", "urllib", "urllib3", "aiohttp-client", "grpc_client", "threading",
-    "sqlalchemy", "psycopg", "psycopg2", "asyncpg", "aiopg", "pymysql", "mysql", "mysqlclient", "sqlite3",
+    "sqlalchemy", "psycopg", "psycopg2", "asyncpg", "aiopg", "pymysql", "mysql", "mysqlclient",
     "redis", "pymongo", "pymemcache", "cassandra", "elasticsearch", "celery", "kafka", "confluent_kafka",
     "pika", "aio-pika", "boto", "botocore", "boto3",
 })

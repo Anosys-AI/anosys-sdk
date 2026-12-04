@@ -32,6 +32,9 @@ API_KEY_RESOLVER_URL = os.getenv("ANOSYS_RESOLVER_URL", "https://console.anosys.
 
 
 
+_told_no_key = False  # said once per process, however many loggers start
+
+
 def get_env_bool(var_name: str, default: bool = True) -> bool:
     """
     Get a boolean value from an environment variable.
@@ -135,8 +138,11 @@ def resolve_api_key(api_key: Optional[str] = None, timeout: int = 10) -> str:
         api_key = os.getenv('ANOSYS_API_KEY')
 
     if not api_key:
-        logger.warning("ANOSYS_API_KEY not found; AnoSys telemetry is disabled. Get a key at "
-                       "https://console.anosys.ai/collect/integrationoptions")
+        global _told_no_key
+        if not _told_no_key:
+            _told_no_key = True
+            logger.info("ANOSYS_API_KEY not found; AnoSys telemetry is disabled. Get a key at "
+                        "https://console.anosys.ai/collect/integrationoptions")
         return ""
 
     try:

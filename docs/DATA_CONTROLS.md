@@ -59,7 +59,7 @@ export ANOSYS_COLLECTION_LEVEL=metadata   # or full / off
 
 or `level=metadata` in a project `.anosys` file. Precedence, strongest first:
 
-1. `ANOSYS_DISABLE=1` sends nothing.
+1. `ANOSYS_DISABLE=1` or `ANOSYS_ENABLED=false` sends nothing.
 2. A project `.anosys` file is a ceiling: it can lower the level, never raise it, even over code.
 3. The explicit argument: `capture_content` / `captureContent`, or the OpenAI Agents
    `capture_inputs` / `capture_outputs` / `capture_parameters` (all False means metadata).

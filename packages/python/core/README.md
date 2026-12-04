@@ -68,8 +68,8 @@ app.wsgi_app = AnosysSessionMiddleware(app.wsgi_app)  # Flask
 # Django: add "anosys_sdk_core.session.AnosysSessionMiddleware" to MIDDLEWARE
 ```
 
-Work started from a request keeps the session (asyncio tasks copy context; for a thread pool,
-use `contextvars.copy_context().run`). The id is random, rotates with the web session and is
+Work started from a request keeps the session: asyncio tasks always, threads and thread pools once
+`xray.init` has run with the `[xray]` extra installed (without it, use `contextvars.copy_context().run`). The id is random, rotates with the web session and is
 not personal data. Values that aren't `[A-Za-z0-9-]{8,64}` are ignored.
 
 Structural ids (`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, `anosys.workflow_id`,
@@ -112,7 +112,7 @@ Good to know:
 - `init` never raises. With no `ANOSYS_API_KEY`, or with `ANOSYS_ENABLED=false`, nothing is traced and your app runs as before.
 - Set `ANOSYS_DRY_RUN=true` in test suites: everything starts as usual, with or without a key, and nothing is sent.
 - Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
-- AI calls are recorded by the integration for your AI library, at its own collection level.
+- AI calls are recorded by the integration for your AI library, at its own collection level. The HTTP request behind one is shown only when it failed, such as a rate limit.
 - Outgoing calls get no extra headers. If your own services call each other and should share a trace, pass `propagate=True` to `init` or set `ANOSYS_PROPAGATE=true`. If your app already propagates with OpenTelemetry, that stays as it is, and HTTP calls are traced only where your own setup does it.
 - Requests are named after their route: `GET /orders/{id}` is `api.orders.get_id`, and `GET /api/v1/orders/{id}` is `api.api_v1_orders.get_id`.
 - With masked sharing, step and route names are replaced by codes before anything is sent. Set `ANOSYS_MASK_KEY` to a secret of your own, the same for the app and the `map` command; without it the app id is the key.

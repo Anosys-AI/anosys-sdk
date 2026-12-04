@@ -97,6 +97,13 @@ function projectLevel(cwd) {
   }
 }
 
+/** The environment variable that turns application telemetry off right now, or null. Read on every call. */
+function appSwitch() {
+  const value = (name) => String(process.env[name] || '').trim().toLowerCase();
+  if (['1', 'true', 'yes'].includes(value('ANOSYS_DISABLE'))) return 'ANOSYS_DISABLE';
+  return ['0', 'false', 'no', 'off'].includes(value('ANOSYS_ENABLED')) ? 'ANOSYS_ENABLED' : null;
+}
+
 /** The level to collect at and where it came from: { level, source }. Supports (explicit, cwd) or ({ explicit, cwd }). */
 function effectiveLevel(explicit = null, cwd = null) {
   if (explicit && typeof explicit === 'object') {
@@ -221,6 +228,7 @@ module.exports = {
   writePrivateFile,
   readConsent,
   writeConsent,
+  appSwitch,
   effectiveLevel,
   consentValue,
   filterFields,

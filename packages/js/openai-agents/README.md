@@ -31,6 +31,9 @@ const agent = new Agent({ name: 'my-agent', instructions: 'You are helpful.' });
 const result = await run(agent, 'Hello');
 ```
 
+- **With [xRay](../core/README.md#see-how-your-app-works-xray):** call `xray.init(...)` first, then create the logger. AI calls then appear inside the request that made them.
+- **Off switch:** `ANOSYS_ENABLED=false` turns the logger and xRay off. Your app can change it in `process.env` while it runs; if it was off at start, call `xray.init` and create the logger again after turning it on.
+
 ## Function Decorator
 
 ```js

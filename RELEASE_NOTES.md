@@ -15,6 +15,7 @@ Publish `anosys-sdk-core` 2.3.0 first: the packages below need its new functions
 
 - **xRay: see how your app works with a few lines of code** (`anosys-sdk-core`, Python and JavaScript). `xray.init` traces requests, `xray.step` and `xray.decision` mark the steps that matter, and a command checks the setup and sends the app map. See the [Python](packages/python/core/README.md) and [JavaScript](packages/js/core/README.md) guides.
 - **`ANOSYS_DRY_RUN=true`** lets test suites run with every integration on while nothing is sent.
+- **`ANOSYS_ENABLED=false`** switches xRay and the AI integrations off, also while the app runs.
 - **Uploads to Anosys are no longer traced** by the app's own HTTP instrumentation.
 
 | Package | Python | JavaScript |

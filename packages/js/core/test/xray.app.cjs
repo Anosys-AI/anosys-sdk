@@ -10,6 +10,7 @@ const server = http.createServer((req, res) => {
   req.on('data', (d) => { body += d; }).on('end', () => {
     if (req.method === 'POST') { uploads.push(req.headers); records.push(...[].concat(JSON.parse(body))); } else calls.push(req.headers);
     res.setHeader('connection', 'close');
+    if (req.url.includes('busy')) res.statusCode = 429;
     res.end('ok');
   });
 });
@@ -68,6 +69,41 @@ const scenarios = {
       await new Promise((done) => { http.get(`${base}/y`, (r) => r.resume().on('end', done)); });
     })());
     return null;
+  },
+
+  async model({ xray, base }) { // HTTP calls inside an AI call and inside a tool
+    const tracer = require('@opentelemetry/api').trace.getTracer('some-ai-library');
+    const within = (attributes, fn) => tracer.startActiveSpan('ai', { attributes }, async (span) => { await fn(); span.end(); });
+    await xray.step('agent.a.b', async () => {
+      await within({ 'gen_ai.operation.name': 'chat' }, async () => {
+        await fetch(`${base}/busy`);
+        await fetch(`${base}/ok`);
+        await new Promise((done) => { http.get(`${base}/ok`, (r) => r.resume().on('end', done)); });
+        await new Promise((done) => { http.get('http://127.0.0.1:9/').on('error', done); });
+      });
+      await within({ 'gen_ai.operation.name': 'execute_tool' }, () => fetch(`${base}/weather`));
+    })();
+    return null;
+  },
+
+  async toggle({ xray }, file, name, scope, ...values) { // the off switch, for xRay and one provider logger
+    const { trace } = require('@opentelemetry/api');
+    const { flushAppRecords } = require('../src/index.js');
+    const logger = new (await import(file))[name]();
+    await (logger.ready ?? logger._ready);
+    const active = trace.getTracerProvider().getDelegate().constructor.name;
+    // these two loggers have a provider of their own
+    const own = /anthropic|claude/.test(file) && (await import('../../anthropic/src/index.js')).getTracerProvider();
+    for (const value of values) {
+      process.env.ANOSYS_ENABLED = value;
+      xray.decision(`fn.a.${value}`, 'yes');
+      if (logger.onSpanEnd) logger.onSpanEnd({ name: `ai ${value}` });
+      else (own || trace).getTracer(scope).startSpan(`ai ${value}`, { attributes: { 'gen_ai.operation.name': 'chat' } }).end();
+      await xray.flush();
+      await new Promise((done) => { setTimeout(done, 50); });
+      await flushAppRecords();
+    }
+    return active;
   },
 
   async exit({ xray }) { xray.decision('fn.a.b', 'yes'); return null; }, // nothing flushed by hand

@@ -36,6 +36,9 @@ for await (const message of tracedQuery({
 
 ES module exports cannot be patched, so wrap `query` once with `wrapQuery`. The returned Query keeps all its methods (`interrupt()`, `setPermissionMode()`, ...). For other message streams, use `traceMessages(stream, { prompt, options })`.
 
+- **With [xRay](../core/README.md#see-how-your-app-works-xray):** call `xray.init(...)` first, then create the logger. AI calls then appear inside the request that made them.
+- **Off switch:** `ANOSYS_ENABLED=false` turns the logger and xRay off. Your app can change it in `process.env` while it runs; if it was off at start, call `xray.init` and create the logger again after turning it on.
+
 ## Options
 
 ```javascript

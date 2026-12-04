@@ -11,8 +11,8 @@ produces, so web sessions join agent traces exactly:
   is still safe to add.
 - ``AnosysSessionSpanProcessor`` sets the ``anosys.app_session`` attribute on every span
   started while a session is in context. Every Anosys logger registers it.
-- Work started from a request inherits the session (asyncio tasks copy context; for a thread
-  pool use ``contextvars.copy_context().run``). Scheduled jobs have none, which is correct.
+- Work started from a request inherits the session (asyncio tasks copy context; threads do
+  once xRay is on with its extra, else use ``contextvars.copy_context().run``). Scheduled jobs have none, which is correct.
 
 The session id is the pixel's random, rotating id: an identifier, never content. Values that
 are not ``[A-Za-z0-9-]{8,64}`` are ignored.

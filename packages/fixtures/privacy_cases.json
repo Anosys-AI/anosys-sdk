@@ -88,6 +88,50 @@
         "off",
         "ANOSYS_DISABLE"
       ]
+    },
+    {
+      "env": {
+        "ANOSYS_ENABLED": "false"
+      },
+      "explicit": null,
+      "project": null,
+      "expected": [
+        "off",
+        "ANOSYS_ENABLED"
+      ]
+    },
+    {
+      "env": {
+        "ANOSYS_ENABLED": "OFF"
+      },
+      "explicit": null,
+      "project": null,
+      "expected": [
+        "off",
+        "ANOSYS_ENABLED"
+      ]
+    },
+    {
+      "env": {
+        "ANOSYS_ENABLED": "true"
+      },
+      "explicit": null,
+      "project": null,
+      "expected": [
+        "full",
+        "default"
+      ]
+    },
+    {
+      "env": {
+        "ANOSYS_ENABLED": "0"
+      },
+      "explicit": true,
+      "project": null,
+      "expected": [
+        "off",
+        "ANOSYS_ENABLED"
+      ]
     }
   ],
   "hook_level": [

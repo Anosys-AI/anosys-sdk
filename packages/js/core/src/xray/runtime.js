@@ -7,12 +7,12 @@ const { randomBytes } = require('node:crypto');
 const { currentAppLevel } = require('../capture.js');
 const { createLogger, isDryRun } = require('../config.js');
 const { activeProvider, propagates, setPropagation } = require('../propagation.js');
+const { appSwitch } = require('../privacy.js');
 const { AnosysSessionSpanProcessor } = require('../session.js');
 const { optional, otelApi } = require('../suppress.js');
 const { mask } = require('./names.js');
 
 const log = createLogger('xray');
-const OFF = new Set(['0', 'false', 'no', 'off']);
 const ENVS = { production: 'prod', development: 'dev', stage: 'staging' };
 const VERSION_VARS = ['ANOSYS_SERVICE_VERSION', 'GIT_SHA', 'GIT_COMMIT', 'SOURCE_VERSION', 'HEROKU_SLUG_COMMIT',
   'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_SHA', 'K_REVISION'];
@@ -25,9 +25,8 @@ const told = new Set();
 
 const env = (name) => String(process.env[name] || '').trim();
 
-/** The kill switches: ANOSYS_ENABLED=false, ANOSYS_DISABLE=1, or collection level off. */
+/** ANOSYS_ENABLED=false, ANOSYS_DISABLE=1, or collection level off. */
 function switchedOff() {
-  if (OFF.has(env('ANOSYS_ENABLED').toLowerCase())) return true;
   try { return currentAppLevel().level === 'off'; } catch { return false; }
 }
 
@@ -70,7 +69,7 @@ function resourceOf({ appId, service, env: name, sharing = 'structure', level = 
 
 function start(options) {
   if (switchedOff()) { tell('xRay is switched off', 'info'); return false; }
-  if (!hasKey()) { tell('xRay is off: ANOSYS_API_KEY is not set'); return false; }
+  if (!hasKey()) { tell('xRay is off: ANOSYS_API_KEY is not set', 'info'); return false; }
   return state.tracer ? true : setUp(resourceOf(options), options.propagate);
 }
 
@@ -125,7 +124,7 @@ async function flush(ms = 5000) {
 
 /** A new span and the context to run its code in, or null when xRay is off or anything goes wrong. */
 function openScope(name, attributes, server = false) {
-  if (!state.tracer) return null;
+  if (!state.tracer || appSwitch()) return null;
   try {
     const api = otelApi();
     if (state.maskKey !== null) {
@@ -153,4 +152,4 @@ function endScope(scope, { error = null, failed = false, attributes = {} } = {})
   } catch { /* telemetry only */ }
 }
 
-module.exports = { INSTALL, INSTALL_CLIENTS, OFF, endScope, flush, maskKeyFor, openScope, serviceVersion, shown, start, state, switchedOff, tell };
+module.exports = { INSTALL, INSTALL_CLIENTS, endScope, flush, maskKeyFor, openScope, serviceVersion, shown, start, state, switchedOff, tell };

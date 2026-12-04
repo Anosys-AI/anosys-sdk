@@ -90,6 +90,7 @@ the current conversation in Antigravity).
 | --- | --- |
 | `<tool> privacy off` / `metadata` / `full` | Sets the hook level (`full` asks you to accept this policy) |
 | `ANOSYS_DISABLE=1` | Sends nothing from any SDK or hook |
+| `ANOSYS_ENABLED=false` | Sends nothing from application SDKs; can be changed while the app runs |
 | `.anosys` file in a project | Lowers the level for that folder and below, for hooks and application SDKs |
 | `ANOSYS_COLLECTION_LEVEL` | Default level for a process; for hooks, `full` still requires acceptance |
 | `capture_content` / `captureContent` (and the OpenAI Agents `capture_*` flags) | Per-integration override in code |

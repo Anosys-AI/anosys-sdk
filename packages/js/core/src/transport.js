@@ -12,7 +12,7 @@
 const fs = require('node:fs');
 
 const { isDryRun } = require('./config.js');
-const { writePrivateFile } = require('./privacy.js');
+const { appSwitch, writePrivateFile } = require('./privacy.js');
 const { suppressed } = require('./suppress.js');
 
 const DEFAULT_MAX_BATCH_BYTES = 10000000;
@@ -88,7 +88,8 @@ function fitRecord(record, limit = null) {
  * application SDKs, which send one span or call per request.
  */
 async function postRecord(url, record, { timeout = 5, headers = {}, post = defaultPost } = {}) {
-  if (!url || isDryRun()) return null; // no ingestion endpoint (missing or unresolvable API key), or a dry run
+  // no ingestion endpoint (missing or unresolvable API key), a dry run, or switched off
+  if (!url || isDryRun() || appSwitch()) return null;
   const fitted = fitRecord(record);
   if (fitted === null) return null;
   return suppressed(() => post(url, fitted, headers, timeout));

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import os
 import platform
 import secrets
@@ -117,7 +118,7 @@ def checks(send_test: bool = False) -> List[Dict[str, str]]:
         if find_spec(module) and not _installed(package) and _installed({"agents": "openai-agents"}.get(module, module.replace("_", "-"))):
             add("ai", NOTE, f"{module} is installed without {package}: its calls are not traced")
 
-    if os.environ.get("ANOSYS_ENABLED", "").strip().lower() in _runtime._OFF:
+    if current_app_level()[1] == "ANOSYS_ENABLED":
         add("switch", FIX, "ANOSYS_ENABLED turns tracing off; remove it or set it to true")
     elif _runtime.switched_off():
         add("switch", FIX, f"collection is off ({current_app_level()[1]})")
@@ -131,7 +132,10 @@ def checks(send_test: bool = False) -> List[Dict[str, str]]:
         add("dry_run", NOTE, "ANOSYS_DRY_RUN is set: spans are made but nothing is sent")
         return found
     url, problem = ingestion_url()
-    add("key", FIX if problem else PASS, problem or "the key works")
+    if os.environ.get("ANOSYS_API_URL", "").strip():
+        add("key", NOTE, "ANOSYS_API_URL sets a custom address; the key was not checked")
+    else:
+        add("key", FIX if problem else PASS, problem or "the key works")
     if url:
         add("ingestion", *_reach(url))
         if send_test:
@@ -189,6 +193,10 @@ def send_map(args: Any) -> int:
     if problem:
         print(f"FIX   {problem}. Nothing was sent.")
         return 1
+    status, message = _reach(url)
+    if status == FIX:
+        print(f"FIX   {message}. Nothing was sent.")
+        return 1
     if app["sharing"] == "masked":
         try:
             target = _write_aliases(app, args.file)
@@ -200,7 +208,7 @@ def send_map(args: Any) -> int:
     if level == "metadata":
         print("NOTE  collection level metadata: signatures, code references and conditions are left out")
     waiting = [r for r in (prepare_app_record(row, level) for row in rows) if r]
-    sent = 0
+    sent, refused = 0, None
     for pause in (0, 2, 5):
         time.sleep(pause)
         count, waiting, refused = send_records(url, waiting)
@@ -208,7 +216,8 @@ def send_map(args: Any) -> int:
         if not waiting or refused:
             break
     if sent < len(rows):
-        print(f"FIX   {sent} of {len(rows)} rows were accepted. Run the command again.")
+        why = f"AnoSys did not accept the key (HTTP {refused})" if refused else "run the command again"
+        print(f"FIX   {sent} of {len(rows)} rows were accepted; {why}")
         return 1
     print(f"Sent {sent} rows.")
     return 0
@@ -226,6 +235,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     command.add_argument("--dry-run", action="store_true", help="check only, send nothing")
     command.set_defaults(run=send_map)
     args = parser.parse_args(argv)
+    logging.getLogger("anosys_sdk_core").setLevel(logging.CRITICAL)  # the commands say themselves what went wrong
     return args.run(args)
 
 

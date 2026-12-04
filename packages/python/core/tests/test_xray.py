@@ -38,7 +38,7 @@ def server():
                 self.server.headers.append(dict(self.headers))
             else:
                 self.server.calls.append({k.lower(): v for k, v in self.headers.items()})
-            self.send_response(200)
+            self.send_response(429 if "busy" in self.path else 200)
             self.end_headers()
 
         do_GET = do_POST = do_HEAD = answer
@@ -318,7 +318,7 @@ def test_masked_sharing_sends_aliases_only(run, server):
 
 
 @pytest.mark.parametrize("env, on, lines", [
-    ({"ANOSYS_ENABLED": "off"}, False, 0), ({"ANOSYS_API_URL": None}, False, 1),
+    ({"ANOSYS_ENABLED": "off"}, False, 0), ({"ANOSYS_API_URL": None}, False, 0),
     ({"ANOSYS_DRY_RUN": "true", "ANOSYS_API_URL": None}, True, 0)], ids=["kill switch", "no key", "dry run"])
 def test_the_app_works_and_nothing_is_sent(run, server, env, on, lines):
     works_with_fastapi()
@@ -512,6 +512,95 @@ def test_existing_provider_and_unsent_spans(run, server, existing):
     assert records["fn.a.inner"]["otel_parent_span_id"] == records["fn.a.outer"]["otel_span_id"]
 
 
+def test_no_key_is_said_once_at_info_level(run):
+    pytest.importorskip("anosys_sdk_openai")
+    _, _, err = run("""
+        import logging
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+        from anosys_sdk_core import setup_api, xray
+        from anosys_sdk_openai import AnosysOpenAILogger
+        xray.init(), xray.init(), AnosysOpenAILogger(), setup_api("")
+    """, ANOSYS_API_URL=None)
+    lines = [line for line in err.splitlines() if "ANOSYS_API_KEY" in line]
+    assert len(lines) == 2 and all(line.startswith("INFO") for line in lines), err
+
+
+LOGGERS = [
+    ("anosys_sdk_openai", "AnosysOpenAILogger", "traceai_openai"),
+    ("anosys_sdk_openai_agents", "AnosysOpenAIAgentsLogger", "traceai_openai_agents"),
+    ("anosys_sdk_anthropic", "AnosysAnthropicLogger", "com.anthropic.sdk.python"),
+    ("anosys_sdk_claude_agents", "AnosysClaudeAgentsLogger", "anosys.claude_agents"),
+]
+SWITCH = """
+    import os, sys
+    from anosys_sdk_core import xray
+    from anosys_sdk_core.transport import _SENDER
+    from opentelemetry import trace
+    package, name, scope = sys.argv[1:]
+    xray.init(app_id="a", service="s")
+    getattr(__import__(package), name)()
+    print(type(trace.get_tracer_provider()).__name__)
+    for value in os.environ["VALUES"].split():
+        os.environ["ANOSYS_ENABLED"] = value
+        with trace.get_tracer(scope).start_as_current_span(f"ai {value}", attributes={"gen_ai.operation.name": "chat"}):
+            xray.decision("fn.a." + value, "yes")
+        _SENDER.flush(5), xray.flush()
+"""
+
+
+@pytest.mark.parametrize("logger", LOGGERS, ids=lambda item: item[0])
+def test_anosys_enabled_switches_every_logger(run, server, logger):
+    pytest.importorskip(logger[0])
+    _, out, err = run(SWITCH, *logger, ANOSYS_ENABLED="false", VALUES="false")
+    assert out.split()[-1] == "ProxyTracerProvider", err  # nothing instrumented
+    assert server.methods == [] and "WARNING" not in err and "ERROR" not in err
+
+    _, out, err = run(SWITCH, *logger, VALUES="true false on")
+    names = {r["otel_name"] for r in server.records}
+    assert {"fn.a.true", "fn.a.on"} <= names and not any("false" in n for n in names), err
+    assert sum(r["otel_name"].startswith("ai") or "ai " in json.dumps(r) for r in server.records) == 2
+
+
+def test_a_model_request_is_recorded_once_unless_it_failed(run, server):
+    pytest.importorskip("opentelemetry.instrumentation.requests")
+    run("""
+        import os, requests
+        from anosys_sdk_core import xray
+        from opentelemetry import trace
+        xray.init(app_id="a", service="s")
+        tracer = trace.get_tracer("openinference.x")
+        with xray.step("agent.a.b"):
+            with tracer.start_as_current_span("chat", attributes={"openinference.span.kind": "LLM"}):
+                requests.post(os.environ["BASE"] + "/busy", json=[])
+                requests.post(os.environ["BASE"] + "/ok", json=[])
+                try:
+                    requests.put("http://127.0.0.1:9/")
+                except requests.ConnectionError:
+                    pass
+            with tracer.start_as_current_span("tool", attributes={"openinference.span.kind": "TOOL"}):
+                requests.get(os.environ["BASE"] + "/weather")
+        xray.flush()
+    """)
+    calls = [r for r in server.records if r["otel_kind"] == "CLIENT"]
+    assert [(r["otel_name"], r["otel_status_code"]) for r in calls] == [("POST", "ERROR"), ("PUT", "ERROR"), ("GET", "UNSET")]
+
+
+def test_threads_keep_the_trace_and_the_session(run, server):
+    pytest.importorskip("opentelemetry.instrumentation.threading")
+    _, _, err = run("""
+        from concurrent.futures import ThreadPoolExecutor
+        from anosys_sdk_core import xray
+        from anosys_sdk_core.session import session_scope
+        xray.init(app_id="a", service="s")
+        with session_scope("%s"), xray.step("fn.a.outer"), ThreadPoolExecutor() as pool:
+            pool.submit(xray.decision, "fn.a.inner", "yes").result()
+        xray.flush()
+    """ % SESSION)
+    records = {r["otel_name"]: r for r in server.records}
+    assert records["fn.a.inner"]["otel_parent_span_id"] == records["fn.a.outer"]["otel_span_id"], err
+    assert attributes(records["fn.a.inner"])["anosys.app_session"] == SESSION
+
+
 def test_dry_run_covers_the_provider_loggers(run, server):
     pytest.importorskip("anosys_sdk_openai")
     _, out, err = run("""
@@ -542,7 +631,8 @@ def test_doctor(run, server):
     assert "NOTE  ANOSYS_PROPAGATE is on" in run(None, "doctor", ANOSYS_PROPAGATE="true", ANOSYS_DRY_RUN="1")[1]
     works_with_fastapi()
     assert server.methods == []
-    assert run(None, "doctor")[0] == 0
+    code, out, _ = run(None, "doctor", ANOSYS_API_KEY="made-up")
+    assert code == 0 and "NOTE  ANOSYS_API_URL sets a custom address; the key was not checked" in out and "key works" not in out
     assert (server.methods, server.records) == (["HEAD"], [])
     assert run(None, "doctor", "--send-test")[0] == 0
     assert attributes(server.records[0])["anosys.env"] == "test"
@@ -565,6 +655,9 @@ def test_map_command(run, server, tmp_path):
     assert all(aliases[r["otel_name"]]["id"] for r in server.records)
     assert "orders" not in json.dumps(server.records)
 
+    target.write_text(json.dumps(file))
+    code, out, err = run(None, "map", ANOSYS_API_URL="http://127.0.0.1:9/x")
+    assert (code, len(out.splitlines()), err) == (1, 2, "") and "can't be reached" in out
     target.write_text(json.dumps({"version": 1}))
     code, out, _ = run(None, "map")
     assert code == 1 and 'FIX   "app_id" is missing' in out

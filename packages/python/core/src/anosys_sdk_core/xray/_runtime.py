@@ -7,12 +7,12 @@ import secrets
 import threading
 from typing import Any, Dict, Optional
 
+from anosys_sdk_core.privacy import app_switch
 from anosys_sdk_core.transport import is_dry_run
 from anosys_sdk_core.xray._names import mask
 
 logger = logging.getLogger("anosys_sdk_core.xray")
 
-_OFF = {"0", "false", "no", "off"}
 _ENVS = {"production": "prod", "development": "dev", "stage": "staging"}
 # Where hosting platforms put the deployed version, after the explicit one
 _VERSION_VARS = ("ANOSYS_SERVICE_VERSION", "GIT_SHA", "GIT_COMMIT", "SOURCE_VERSION", "HEROKU_SLUG_COMMIT",
@@ -26,9 +26,7 @@ _told: "set[str]" = set()
 
 
 def switched_off() -> bool:
-    """The kill switches: ANOSYS_ENABLED=false, ANOSYS_DISABLE=1, or collection level off."""
-    if os.environ.get("ANOSYS_ENABLED", "").strip().lower() in _OFF:
-        return True
+    """ANOSYS_ENABLED=false, ANOSYS_DISABLE=1, or collection level off."""
     try:
         from anosys_sdk_core.capture import current_app_level
 
@@ -92,7 +90,7 @@ def start(app: Any, propagate: Any = None, **identity: Any) -> bool:
         tell("AnoSys xRay is switched off", logging.INFO)
         return False
     if not has_key():
-        tell("AnoSys xRay is off: ANOSYS_API_KEY is not set")
+        tell("AnoSys xRay is off: ANOSYS_API_KEY is not set", logging.INFO)
         return False
     with _lock:
         if _tracer is None and not _set_up(_resource(**identity), propagate):
@@ -222,7 +220,7 @@ class Scope:
 
 def open_scope(name: str, attributes: Dict[str, Any], server: bool = False) -> Optional[Scope]:
     """A new span (not entered yet), or None when xRay is off or anything goes wrong."""
-    if _tracer is None:
+    if _tracer is None or app_switch():
         return None
     try:
         if _mask_key is not None:

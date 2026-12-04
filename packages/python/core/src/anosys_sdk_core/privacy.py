@@ -131,6 +131,15 @@ def _project_level(cwd: Optional[str]) -> Optional[str]:
     return None
 
 
+def app_switch() -> Optional[str]:
+    """The environment variable that turns application telemetry off right now, or None. Read on every call."""
+    if os.environ.get("ANOSYS_DISABLE", "").strip().lower() in ("1", "true", "yes"):
+        return "ANOSYS_DISABLE"
+    if os.environ.get("ANOSYS_ENABLED", "").strip().lower() in ("0", "false", "no", "off"):
+        return "ANOSYS_ENABLED"
+    return None
+
+
 def effective_level(explicit: Optional[str] = None, cwd: Optional[str] = None) -> Tuple[str, str]:
     """
     The level to collect at, and where it came from.

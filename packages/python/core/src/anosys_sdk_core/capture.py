@@ -19,7 +19,7 @@ default and the source of consent differ:
 
 Precedence for application SDKs (strongest first):
 
-    1. ANOSYS_DISABLE=1                     -> off
+    1. ANOSYS_DISABLE=1, ANOSYS_ENABLED=false -> off, also while the app runs
     2. project ``.anosys`` file             -> ceiling: can only lower the result
     3. explicit argument (constructor flag)
     4. ANOSYS_COLLECTION_LEVEL
@@ -40,7 +40,7 @@ from collections import OrderedDict
 from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 from anosys_sdk_core.privacy import (
-    CONSENT_COLUMN, FULL, LEVELS, METADATA, OFF, _project_level, _rank_lower,
+    CONSENT_COLUMN, FULL, LEVELS, METADATA, OFF, _project_level, _rank_lower, app_switch,
 )
 
 logger = logging.getLogger(__name__)
@@ -165,8 +165,9 @@ def resolve_app_level(explicit: _EXPLICIT = None, cwd: Optional[str] = None) -> 
     ``explicit`` is a level name, or a boolean content flag (True = full,
     False = metadata), or None to inherit.
     """
-    if os.environ.get("ANOSYS_DISABLE", "").strip().lower() in ("1", "true", "yes"):
-        return OFF, "ANOSYS_DISABLE"
+    switch = app_switch()
+    if switch:
+        return OFF, switch
 
     level, source = None, None
     for candidate, name in (
@@ -246,7 +247,7 @@ def finalize_app_record(record: Dict[str, Any], level: str, extra_allowed: Itera
     ``metadata``, the record itself at ``full``; cvs198 always says which.
     ``extra_allowed`` adds an integration's own descriptive string columns.
     """
-    if level == OFF:
+    if level == OFF or app_switch():  # the caller's level may date from when the app started
         return None
     record = _join_sent_parent(record)
     structural = None if record.get(STRUCTURAL_COLUMN) else structural_value(record)
@@ -262,13 +263,13 @@ def finalize_app_record(record: Dict[str, Any], level: str, extra_allowed: Itera
     return result
 
 
-_LEVEL_CACHE: Dict[Tuple[str, str, str], Tuple[str, str]] = {}
+_LEVEL_CACHE: Dict[Tuple[Optional[str], str, str], Tuple[str, str]] = {}
 
 
 def current_app_level(cwd: Optional[str] = None) -> Tuple[str, str]:
     """``resolve_app_level()`` for code without an explicit setting, cached per environment and folder."""
     folder = cwd or os.getcwd()
-    key = (os.environ.get("ANOSYS_DISABLE", ""), os.environ.get("ANOSYS_COLLECTION_LEVEL", ""), folder)
+    key = (app_switch(), os.environ.get("ANOSYS_COLLECTION_LEVEL", ""), folder)
     if key not in _LEVEL_CACHE:
         _LEVEL_CACHE[key] = resolve_app_level(cwd=folder)
     return _LEVEL_CACHE[key]

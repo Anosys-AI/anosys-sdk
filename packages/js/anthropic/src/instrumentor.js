@@ -132,7 +132,7 @@ export function getAnthropicOpenTelemetryOptions() {
   };
   if (_provider) {
     options.tracerProvider = _provider;
-  } else {
+  } else if (_captureLevel !== OFF) {
     log.warn('getAnthropicOpenTelemetryOptions() was called before AnosysAnthropicLogger; the client will use the global tracer provider.');
   }
   return options;

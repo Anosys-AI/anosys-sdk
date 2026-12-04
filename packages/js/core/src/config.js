@@ -95,13 +95,16 @@ async function checkApiKeyType(apiKey, type, { timeout = 10000, userAgent = null
   return 'wrong-type';
 }
 
+let toldNoKey = false; // said once per process, however many loggers start
+
 async function resolveApiKey(apiKey = null, timeout = 10000) {
   if (isDryRun()) return DRY_RUN_URL; // never contacted: the transport drops every upload
   const explicit = (process.env.ANOSYS_API_URL || '').trim();
   if (explicit) return explicit; // a self-hosted or test endpoint set on purpose
   const key = apiKey ?? process.env.ANOSYS_API_KEY;
   if (!key) {
-    log.warn('ANOSYS_API_KEY not found; AnoSys telemetry is disabled. Get a key at https://console.anosys.ai/collect/integrationoptions');
+    if (!toldNoKey) log.info('ANOSYS_API_KEY not found; AnoSys telemetry is disabled. Get a key at https://console.anosys.ai/collect/integrationoptions');
+    toldNoKey = true;
     return null;
   }
   try {

@@ -16,7 +16,7 @@ const { optional, suppressed } = require('../suppress.js');
 const { sendRecords } = require('../transport.js');
 const appMap = require('./appMap.js');
 const { buildRecord } = require('./names.js');
-const { INSTALL, INSTALL_CLIENTS, OFF, switchedOff } = require('./runtime.js');
+const { INSTALL, INSTALL_CLIENTS, switchedOff } = require('./runtime.js');
 
 const [PASS, FIX, NOTE] = ['PASS', 'FIX', 'NOTE'];
 // AI libraries and the package whose logger sends their calls
@@ -95,7 +95,7 @@ async function checks(withTest = false) {
   for (const [library, logger] of Object.entries(LOGGERS)) {
     if (inProject(library) && !inProject(logger)) add('ai', NOTE, `${library} is installed without ${logger}: its calls are not traced`);
   }
-  if (OFF.has(String(process.env.ANOSYS_ENABLED || '').trim().toLowerCase())) {
+  if (currentAppLevel().source === 'ANOSYS_ENABLED') {
     add('switch', FIX, 'ANOSYS_ENABLED turns tracing off; remove it or set it to true');
   } else if (switchedOff()) {
     add('switch', FIX, `collection is off (${currentAppLevel().source})`);
@@ -108,7 +108,8 @@ async function checks(withTest = false) {
     return found;
   }
   const { url, problem } = await ingestionUrl();
-  add('key', problem ? FIX : PASS, problem || 'the key works');
+  if ((process.env.ANOSYS_API_URL || '').trim()) add('key', NOTE, 'ANOSYS_API_URL sets a custom address; the key was not checked');
+  else add('key', problem ? FIX : PASS, problem || 'the key works');
   if (url) {
     add('ingestion', ...await reach(url));
     if (withTest) add('test', ...(switchedOff() ? [FIX, 'nothing was sent: tracing is off'] : await sendTest(url)));
@@ -148,6 +149,8 @@ async function sendMap(file, { 'dry-run': dryRun }) {
   if (isDryRun()) { console.log('ANOSYS_DRY_RUN is set. Nothing was sent.'); return 0; }
   const { url, problem } = await ingestionUrl();
   if (problem) { console.log(`FIX   ${problem}. Nothing was sent.`); return 1; }
+  const [status, message] = await reach(url);
+  if (status === FIX) { console.log(`FIX   ${message}. Nothing was sent.`); return 1; }
   if (app.sharing === 'masked') {
     const target = path.join(path.dirname(path.resolve(file)), 'anosys-aliases.json');
     try {
@@ -159,14 +162,20 @@ async function sendMap(file, { 'dry-run': dryRun }) {
   if (level === 'metadata') console.log('NOTE  collection level metadata: signatures, code references and conditions are left out');
   let waiting = rows.map((row) => prepareAppRecord(row, level)).filter(Boolean);
   let sent = 0;
+  let refused = null;
   for (const pause of [0, 2000, 5000]) {
     if (pause) await new Promise((resolve) => setTimeout(resolve, pause));
     const result = await sendRecords(url, waiting);
     sent += result.sent;
     waiting = result.retryable;
-    if (!waiting.length || result.pause) break;
+    refused = result.pause;
+    if (!waiting.length || refused) break;
   }
-  if (sent < rows.length) { console.log(`FIX   ${sent} of ${rows.length} rows were accepted. Run the command again.`); return 1; }
+  if (sent < rows.length) {
+    const why = refused ? `AnoSys did not accept the key (HTTP ${refused})` : 'run the command again';
+    console.log(`FIX   ${sent} of ${rows.length} rows were accepted; ${why}`);
+    return 1;
+  }
   console.log(`Sent ${sent} rows.`);
   return 0;
 }
@@ -177,6 +186,7 @@ const COMMANDS = {
 };
 
 async function main(argv) {
+  process.env.ANOSYS_LOG_LEVEL = 'silent'; // the commands say themselves what went wrong
   const [name, ...rest] = argv;
   const command = Object.hasOwn(COMMANDS, name || '') ? COMMANDS[name] : null;
   if (!command) { console.log(USAGE); return ['help', '--help', '-h'].includes(name) ? 0 : 2; }

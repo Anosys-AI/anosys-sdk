@@ -183,7 +183,7 @@ def get_anthropic_open_telemetry_options() -> dict:
     provider = trace.get_tracer_provider()
     if isinstance(provider, TracerProvider):
         options["tracer_provider"] = provider
-    else:
+    elif _capture_level != OFF:
         logger.warning("get_anthropic_open_telemetry_options() was called before AnosysAnthropicLogger")
     return options
 

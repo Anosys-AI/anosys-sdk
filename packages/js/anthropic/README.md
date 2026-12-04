@@ -38,6 +38,9 @@ const message = await client.messages.create({
 });
 ```
 
+- **With [xRay](../core/README.md#see-how-your-app-works-xray):** call `xray.init(...)` first, then create the logger. AI calls then appear inside the request that made them. Pass `openTelemetry: getAnthropicOpenTelemetryOptions()` to the client too, so its calls reach Anosys.
+- **Off switch:** `ANOSYS_ENABLED=false` turns the logger and xRay off. Your app can change it in `process.env` while it runs; if it was off at start, call `xray.init` and create the logger again after turning it on.
+
 ## Options
 
 ```javascript
