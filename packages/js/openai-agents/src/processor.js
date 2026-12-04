@@ -7,7 +7,7 @@ import { resolveApiKey, log } from './config.js';
 import { setupApi } from './decorators.js';
 import { span2json, extractOtelSpanInfo } from './mapping.js';
 import { safeSerialize, cleanNulls } from './utils.js';
-import { acceptsSpan, addStructural, ownsSpan, APP_METADATA_STRING_COLUMNS, currentAppLevel, FULL, OFF, prepareAppRecord, redactPii, resolveAppLevel, sendAppRecord, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
+import { acceptsSpan, addStructural, ownsSpan, APP_METADATA_STRING_COLUMNS, currentAppLevel, FULL, OFF, prepareAppRecord, redactPii, resolveAppLevel, sendAppRecord, userContextValue, AnosysSessionSpanProcessor, registerTracerProvider } from 'anosys-sdk-core';
 
 // Spans this exporter owns; everything else on a shared provider is left alone
 const AGENTS_SCOPES = ['@opentelemetry/instrumentation-openai', 'openai-agents', '@openai/agents'];
@@ -146,7 +146,7 @@ export function setupTracing(apiUrl, useBatchProcessor = false, getUserContext =
   }
 
   if (!hasLegacyAddSpan) {
-    provider.register();
+    registerTracerProvider(provider);
   }
 
   const instrumentation = new OpenAIInstrumentation({ enrichTokens: true });

@@ -4,10 +4,11 @@ const http = require('node:http');
 
 const records = [];
 const uploads = [];
+const calls = [];
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; }).on('end', () => {
-    if (req.method === 'POST') { uploads.push(req.headers); records.push(...[].concat(JSON.parse(body))); }
+    if (req.method === 'POST') { uploads.push(req.headers); records.push(...[].concat(JSON.parse(body))); } else calls.push(req.headers);
     res.setHeader('connection', 'close');
     res.end('ok');
   });
@@ -60,6 +61,15 @@ const scenarios = {
     return null;
   },
 
+  async headers({ xray, base }) { // what outgoing calls carry during a request with a web session
+    const { withSession } = require('../src/index.js');
+    await withSession(SESSION, () => xray.step('fn.a.b', async () => {
+      await fetch(`${base}/x`);
+      await new Promise((done) => { http.get(`${base}/y`, (r) => r.resume().on('end', done)); });
+    })());
+    return null;
+  },
+
   async exit({ xray }) { xray.decision('fn.a.b', 'yes'); return null; }, // nothing flushed by hand
 
   async logger({ xray, base }) { // another AnoSys span under a span that nobody sends
@@ -82,12 +92,19 @@ server.listen(0, '127.0.0.1', async () => {
     const { NodeTracerProvider } = require('@opentelemetry/sdk-trace-node');
     new NodeTracerProvider().register();
   }
+  if (process.env.OWN_HTTP) {
+    const { HttpInstrumentation } = require('@opentelemetry/instrumentation-http');
+    new HttpInstrumentation({ disableIncomingRequestInstrumentation: true }).enable();
+    require('node:http');
+  }
+  if (process.env.LOGGER === 'before') await import('../../anthropic/src/index.js').then((m) => new m.AnosysAnthropicLogger());
   const { xray } = require('../src/index.js');
-  const options = { appId: 'app-1', service: 'shop', env: 'production', sharing: process.env.SHARING };
+  const options = { appId: 'app-1', service: 'shop', env: 'production', sharing: process.env.SHARING, propagate: { true: true, false: false }[process.env.ASKED] };
   const on = [xray.init(options), xray.init(options)];
+  if (process.env.LOGGER === 'after') await import('../../anthropic/src/index.js').then((m) => new m.AnosysAnthropicLogger());
   const [scenario, ...args] = process.argv.slice(2);
   const result = await scenarios[scenario]({ xray, base }, ...args);
-  const print = () => console.log(JSON.stringify({ on, result, records, uploads }));
+  const print = () => console.log(JSON.stringify({ on, result, records, uploads, calls }));
   if (scenario === 'exit') {
     server.unref();
     process.on('exit', print);

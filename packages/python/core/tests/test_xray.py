@@ -36,6 +36,8 @@ def server():
                 data = json.loads(body)
                 self.server.records.extend(data if isinstance(data, list) else [data])
                 self.server.headers.append(dict(self.headers))
+            else:
+                self.server.calls.append({k.lower(): v for k, v in self.headers.items()})
             self.send_response(200)
             self.end_headers()
 
@@ -45,7 +47,7 @@ def server():
             pass
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    httpd.records, httpd.methods, httpd.headers = [], [], []
+    httpd.records, httpd.methods, httpd.headers, httpd.calls = [], [], [], []
     httpd.base = f"http://127.0.0.1:{httpd.server_port}"
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield httpd
@@ -417,6 +419,74 @@ def test_uploads_are_not_traced(run, server, library):
     assert "secret" not in json.dumps(server.records)
 
 
+OUTGOING = """
+    import os, requests, sys
+    from opentelemetry import propagate, trace
+    from opentelemetry.instrumentation.requests import RequestsInstrumentor
+    from opentelemetry.propagators.composite import CompositePropagator
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+    from anosys_sdk_core import xray
+    from anosys_sdk_core.session import session_scope
+    case, asked = sys.argv[1], {"True": True, "False": False}.get(sys.argv[2])
+    if case == "logger":
+        from anosys_sdk_openai import AnosysOpenAILogger
+        AnosysOpenAILogger()
+    if case.startswith("own provider"):
+        trace.set_tracer_provider(TracerProvider())
+    if case == "own provider and instrumentor":
+        RequestsInstrumentor().instrument()
+    if case == "own propagator":
+        propagate.set_global_textmap(CompositePropagator([TraceContextTextMapPropagator()]))
+    before = propagate.get_global_textmap()
+    xray.init(app_id="a", service="s", propagate=asked)
+    with session_scope("%s"), xray.step("fn.a.b"):
+        requests.get(os.environ["BASE"] + "/x")
+    print(propagate.get_global_textmap() is before)
+    xray.flush()
+""" % SESSION
+
+
+@pytest.mark.parametrize("case, asked, env, headers, same", [
+    ("plain", None, {}, set(), False),
+    ("logger", None, {}, set(), False),
+    ("plain", True, {}, {"traceparent", "baggage"}, True),
+    ("plain", None, {"ANOSYS_PROPAGATE": "true"}, {"traceparent", "baggage"}, True),
+    ("plain", False, {"ANOSYS_PROPAGATE": "true"}, set(), False),
+    ("own provider", None, {}, set(), True),
+    ("own propagator", None, {}, set(), True),
+    ("own provider and instrumentor", None, {}, {"traceparent"}, True),
+])
+def test_headers_of_outgoing_calls(run, server, case, asked, env, headers, same):
+    pytest.importorskip("opentelemetry.instrumentation.requests")
+    if case == "logger":
+        pytest.importorskip("anosys_sdk_openai")
+    _, out, err = run(OUTGOING, case, str(asked), **env)
+    assert out.split()[-1:] == [str(same)], err
+    assert [{"traceparent", "tracestate", "baggage"} & set(call) for call in server.calls] == [headers]
+    assert (SESSION in json.dumps(server.calls)) == ("baggage" in headers)
+    assert attributes(next(r for r in server.records if r["otel_name"] == "fn.a.b"))["anosys.app_session"] == SESSION
+    assert all("traceparent" not in {k.lower() for k in h} for h in server.headers)
+
+
+def test_the_session_is_not_passed_on_as_baggage(monkeypatch):
+    from opentelemetry import baggage, context
+
+    from anosys_sdk_core.session import SESSION_KEY, current_session, session_scope
+
+    monkeypatch.delenv("ANOSYS_PROPAGATE", raising=False)
+    token = context.attach(baggage.set_baggage("tenant", "t", baggage.set_baggage(SESSION_KEY, SESSION)))  # as OTel server instrumentation does
+    try:
+        with session_scope(SESSION):
+            assert dict(baggage.get_all()) == {"tenant": "t"}
+            assert current_session() == SESSION
+        monkeypatch.setenv("ANOSYS_PROPAGATE", "true")
+        with session_scope(SESSION):
+            assert baggage.get_baggage(SESSION_KEY) == SESSION
+    finally:
+        context.detach(token)
+
+
 @pytest.mark.parametrize("existing", [True, False])
 def test_existing_provider_and_unsent_spans(run, server, existing):
     _, out, err = run("""
@@ -468,7 +538,8 @@ def test_doctor(run, server):
     code, out, err = run(None, "doctor", "--json", ANOSYS_API_URL=None, ANOSYS_API_KEY="very-secret-key")
     assert code == 1 and json.loads(out)["ok"] is False and "very-secret-key" not in out + err
     _, out, _ = run(None, "doctor", ANOSYS_ENABLED="false", ANOSYS_DRY_RUN="1")
-    assert "FIX   ANOSYS_ENABLED" in out and "NOTE  ANOSYS_DRY_RUN" in out
+    assert "FIX   ANOSYS_ENABLED" in out and "NOTE  ANOSYS_DRY_RUN" in out and "PROPAGATE" not in out
+    assert "NOTE  ANOSYS_PROPAGATE is on" in run(None, "doctor", ANOSYS_PROPAGATE="true", ANOSYS_DRY_RUN="1")[1]
     works_with_fastapi()
     assert server.methods == []
     assert run(None, "doctor")[0] == 0

@@ -7,9 +7,18 @@
     {"method": "POST", "template": "/orders/<int:order_id>/pay", "expected": "api.orders.post_order_id_pay"},
     {"method": "GET", "template": "/files/{path:path}", "expected": "api.files.get_path"},
     {"method": "GET", "template": "/users/:id(\\d+)", "expected": "api.users.get_id"},
-    {"method": "PATCH", "template": "/api/v1/Sales-Reps/{id}/", "expected": "api.api.patch_v1_sales_reps_id"},
+    {"method": "PATCH", "template": "/api/v1/Sales-Reps/{id}/", "expected": "api.api_v1_sales_reps.patch_id"},
     {"method": "GET", "template": null, "expected": "api.unmatched.get"},
-    {"method": "get", "template": "/a//b", "expected": "api.a.get_b"}
+    {"method": "get", "template": "/a//b", "expected": "api.a.get_b"},
+    {"method": "GET", "template": "/api/v1/orders/{id}", "expected": "api.api_v1_orders.get_id"},
+    {"method": "GET", "template": "/api/orders", "expected": "api.api_orders.get"},
+    {"method": "GET", "template": "/api", "expected": "api.api.get"},
+    {"method": "GET", "template": "/api/v2", "expected": "api.api_v2.get"},
+    {"method": "GET", "template": "/api/{id}", "expected": "api.api.get_id"},
+    {"method": "GET", "template": "/v1/salesReps/:repId", "expected": "api.v1_sales_reps.get_rep_id"},
+    {"method": "POST", "template": "/orders/:orderId/api", "expected": "api.orders.post_order_id_api"},
+    {"method": "GET", "template": "/{tenant}/api/x", "expected": "api.tenant.get_api_x"},
+    {"method": "GET", "template": "/vans/1", "expected": "api.vans.get_1"}
   ],
   "masks": [
     {"id": "agent.support.planner", "key": "app-1", "workflow": false, "expected": "agent.3f69bb205e"},

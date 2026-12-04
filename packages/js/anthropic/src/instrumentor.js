@@ -6,7 +6,7 @@ import { resolveApiKey, log } from './config.js';
 import { setupApi } from './decorators.js';
 import { spanToJson } from './genai.js';
 import { extractSpanInfo, isAnthropicSpan } from './hooks.js';
-import { addStructural, currentAppLevel, ownsSpan, FULL, OFF, prepareAppRecord, resolveAppLevel, scopeName, sendAppRecord, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
+import { addStructural, currentAppLevel, ownsSpan, FULL, OFF, prepareAppRecord, resolveAppLevel, scopeName, sendAppRecord, userContextValue, AnosysSessionSpanProcessor, registerTracerProvider } from 'anosys-sdk-core';
 
 // Read by the Anthropic SDK when a client is constructed
 export const CONTENT_MODE_ENV = 'ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE';
@@ -102,7 +102,7 @@ export function addSpanProcessor(processor) {
     // stamp the web session (pixel 1.0.5 baggage) on every span of a request
     _hub.add(new AnosysSessionSpanProcessor());
     _provider = new NodeTracerProvider({ spanProcessors: [_hub] });
-    _provider.register();
+    registerTracerProvider(_provider);
     const active = trace.getTracerProvider();
     const delegate = typeof active.getDelegate === 'function' ? active.getDelegate() : active;
     if (delegate !== _provider) {

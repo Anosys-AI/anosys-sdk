@@ -87,7 +87,7 @@ def shown(real_id: str, workflow: bool = False) -> str:
     return real_id if _mask_key is None else mask(real_id, _mask_key, workflow)
 
 
-def start(app: Any, **identity: Any) -> bool:
+def start(app: Any, propagate: Any = None, **identity: Any) -> bool:
     if switched_off():
         tell("AnoSys xRay is switched off", logging.INFO)
         return False
@@ -95,7 +95,7 @@ def start(app: Any, **identity: Any) -> bool:
         tell("AnoSys xRay is off: ANOSYS_API_KEY is not set")
         return False
     with _lock:
-        if _tracer is None and not _set_up(_resource(**identity)):
+        if _tracer is None and not _set_up(_resource(**identity), propagate):
             return False
     if app is not None:
         from anosys_sdk_core.xray._http import attach
@@ -104,14 +104,14 @@ def start(app: Any, **identity: Any) -> bool:
     return True
 
 
-def _set_up(resource: Dict[str, str]) -> bool:
+def _set_up(resource: Dict[str, str], propagate: Any) -> bool:
     global _tracer, _processor, _mask_key
     try:
         from opentelemetry import trace
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
 
-        from anosys_sdk_core.session import install_session_processor
+        from anosys_sdk_core.session import install_session_processor, set_propagation
         from anosys_sdk_core.xray import _export
     except ImportError:
         tell("AnoSys xRay is off: run pip install 'anosys-sdk-core[xray]'")
@@ -121,13 +121,16 @@ def _set_up(resource: Dict[str, str]) -> bool:
     if resource.get("anosys.sharing_mode", "").lower() == "masked":
         # with no key at all, ids change with every start but real ones still never leave
         _mask_key = mask_key(resource.get("anosys.app_id")) or secrets.token_hex(16)
+    set_propagation(None if propagate is None else bool(propagate))
     provider = trace.get_tracer_provider()
     own = not hasattr(provider, "add_span_processor")
+    ours = hasattr(provider, "_anosys_created")  # by an AnoSys logger
     if own:
         is_free = isinstance(provider, trace.ProxyTracerProvider)
         provider = TracerProvider(resource=Resource.create(resource), shutdown_on_exit=False)
         if is_free:  # another vendor's provider stays in place; ours is then used for steps only
             trace.set_tracer_provider(provider)
+            ours = True
     exporter = _export.XrayExporter(resource)
     # the session first: its attribute is on the span before anything reads it
     install_session_processor(provider)
@@ -135,7 +138,7 @@ def _set_up(resource: Dict[str, str]) -> bool:
     provider.add_span_processor(_processor)
     _tracer = provider.get_tracer(_export.TRACER_NAME)
     atexit.register(_finish, exporter, provider if own else None)
-    _export.enable_instrumentors(provider)
+    _export.enable_instrumentors(provider, ours)
     return True
 
 

@@ -6,6 +6,7 @@ const {
   CHECKPOINT_KEY, STRUCTURAL_COLUMN, currentAppLevel, isSkipped, ownsSpan, prepareAppRecord, skipSpan, structuralValue,
 } = require('../capture.js');
 const { createLogger, resolveApiKey } = require('../config.js');
+const { keepQuiet, propagates } = require('../propagation.js');
 const { withoutSession } = require('../session.js');
 const { SPAN_KINDS, STATUS_CODES, scopeName } = require('../spans.js');
 const { optional, otelApi } = require('../suppress.js');
@@ -27,6 +28,8 @@ const CLIENT_INSTRUMENTATIONS = [
   'http', 'undici', 'pg', 'mysql', 'mysql2', 'mongodb', 'mongoose', 'redis', 'redis-4', 'ioredis', 'memcached',
   'knex', 'tedious', 'cassandra-driver', 'aws-sdk', 'kafkajs', 'amqplib', 'grpc',
 ];
+// Of those, the ones that add headers to outgoing calls (or attributes to messages)
+const PROPAGATING = new Set(['http', 'undici', 'aws-sdk', 'kafkajs', 'amqplib', 'grpc']);
 const CONTRIB = '@opentelemetry/instrumentation-';
 
 // The only attributes of other libraries' spans that are sent: never URLs, queries, SQL, keys or headers
@@ -198,9 +201,13 @@ class XrayProcessor {
 }
 
 /** The standard client instrumentations that are installed, turned on: [name, instrumentation or null if it fails]. */
-function loadInstrumentations() {
+function loadInstrumentations(headers = true) {
   const found = [];
   for (const name of CLIENT_INSTRUMENTATIONS) {
+    if (!headers && PROPAGATING.has(name)) {
+      log.info(`Left ${name} to the app's own OpenTelemetry setup`);
+      continue;
+    }
     try {
       const exported = optional(CONTRIB + name);
       const Instrumentation = exported && Object.entries(exported).find(([key, value]) => (
@@ -215,11 +222,14 @@ function loadInstrumentations() {
   return found;
 }
 
-/** Turn client instrumentations on, unless the app runs its own. */
+/**
+ * Turn client instrumentations on, unless the app runs its own. Where the app chose its own
+ * propagation, those that would add headers to outgoing calls stay off.
+ */
 function enableInstrumentations(provider) {
   const http = require('node:http');
   if (http.request.__wrapped || http.get.__wrapped) return; // a second patch would record every call twice
-  for (const [, instrumentation] of loadInstrumentations()) instrumentation?.setTracerProvider(provider);
+  for (const [, instrumentation] of loadInstrumentations(propagates() || keepQuiet(provider))) instrumentation?.setTracerProvider(provider);
   // built-in modules are patched when they are next required
   try { require('node:http'); require('node:https'); require('node:module').syncBuiltinESMExports(); } catch { /* not patched */ }
 }

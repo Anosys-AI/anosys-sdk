@@ -113,7 +113,8 @@ Good to know:
 - Set `ANOSYS_DRY_RUN=true` in test suites: everything starts as usual, with or without a key, and nothing is sent.
 - Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
 - AI calls are recorded by the integration for your AI library, at its own collection level.
-- The standard OpenTelemetry instrumentation of HTTP clients adds a `traceparent` header, and `baggage` with the web session id, to outgoing requests.
+- Outgoing calls get no extra headers. If your own services call each other and should share a trace, pass `propagate=True` to `init` or set `ANOSYS_PROPAGATE=true`. If your app already propagates with OpenTelemetry, that stays as it is, and HTTP calls are traced only where your own setup does it.
+- Requests are named after their route: `GET /orders/{id}` is `api.orders.get_id`, and `GET /api/v1/orders/{id}` is `api.api_v1_orders.get_id`.
 - With masked sharing, step and route names are replaced by codes before anything is sent. Set `ANOSYS_MASK_KEY` to a secret of your own, the same for the app and the `map` command; without it the app id is the key.
 
 ## API Reference

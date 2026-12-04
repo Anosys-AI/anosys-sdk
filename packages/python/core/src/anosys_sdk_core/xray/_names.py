@@ -81,21 +81,36 @@ def outcome_label(value: Any) -> str:
     return "other"
 
 
+# The client libraries whose instrumentor adds headers to outgoing calls (or attributes to messages)
+PROPAGATING = frozenset({
+    "requests", "httpx", "httpx2", "urllib", "urllib3", "aiohttp-client", "grpc_client", "celery", "kafka",
+    "confluent_kafka", "pika", "aio-pika", "botocore", "boto3",
+})
+
+
 def _segment(part: str) -> str:
     """One part of a route template: ``{order_id:int}``, ``<int:order_id>`` and ``:order_id(\\d+)`` are ``order_id``."""
     part = re.sub(r":(\w+)\([^)]*\)", r"\1", part)
     part = re.sub(r"\{([^}:]+)[^}]*\}", r"\1", part)
     part = re.sub(r"<(?:[^>:]*:)?([^>]+)>", r"\1", part)
+    part = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", part)  # orderId is order_id
     return re.sub(r"[^a-z0-9]+", "_", part.lower()).strip("_")
 
 
 def route_id(method: Any, template: Optional[str]) -> str:
-    """``POST /orders/{order_id}/items`` -> ``api.orders.post_order_id_items``."""
+    """
+    ``POST /orders/{order_id}/items`` -> ``api.orders.post_order_id_items``. A leading ``api``, ``v1``...
+    joins the next part that has a name: ``GET /api/v1/orders/{id}`` -> ``api.api_v1_orders.get_id``.
+    """
     verb = _segment(str(method or "get")) or "get"
     if template is None:
         return f"api.unmatched.{verb}"
-    parts = [p for p in (_segment(s) for s in str(template).split("/")) if p]
-    return "_".join([f"api.{parts[0] if parts else 'root'}.{verb}", *parts[1:]])[:MAX_ID]
+    found = [(_segment(s), s[0] in ":{<") for s in str(template).split("/") if _segment(s)]
+    parts = [part for part, _ in found]
+    n = 1
+    while n < len(found) and re.match(r"(?:api|v\d+)\Z", parts[n - 1]) and not (found[n - 1][1] or found[n][1]):
+        n += 1
+    return "_".join([f"api.{'_'.join(parts[:n]) or 'root'}.{verb}", *parts[n:]])[:MAX_ID]
 
 
 def iso(ns: int) -> str:

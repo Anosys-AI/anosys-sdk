@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import os
 import re
 from typing import Any, Iterator, Optional
 
@@ -60,13 +61,39 @@ def session_from_headers(baggage: Optional[str] = None, legacy: Optional[str] = 
     return parse_baggage(baggage) or valid_session(legacy)
 
 
+_propagate: Optional[bool] = None
+
+
+def set_propagation(on: Optional[bool]) -> None:
+    """Whether outgoing calls may carry the session and trace ids. None: as ``ANOSYS_PROPAGATE`` says."""
+    global _propagate
+    _propagate = on
+
+
+def propagates() -> bool:
+    """Off unless asked for: outgoing calls look exactly as they do without AnoSys."""
+    if _propagate is not None:
+        return _propagate
+    return os.environ.get("ANOSYS_PROPAGATE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _session_context(sid: str) -> Any:
+    """The current OTel context with the session in it, as baggage (sent to other services) only when asked for."""
+    from opentelemetry import baggage, context
+
+    current = context.set_value(SESSION_KEY, sid)
+    if propagates():
+        return baggage.set_baggage(SESSION_KEY, sid, current)
+    return baggage.remove_baggage(SESSION_KEY, current)  # put there by OTel HTTP instrumentation
+
+
 def _otel_baggage_session(context: Any = None) -> Optional[str]:
     try:
-        from opentelemetry import baggage  # optional dependency
+        from opentelemetry import baggage, context as otel_context  # optional dependency
     except ImportError:
         return None
     try:
-        return valid_session(baggage.get_baggage(SESSION_KEY, context))
+        return valid_session(otel_context.get_value(SESSION_KEY, context)) or valid_session(baggage.get_baggage(SESSION_KEY, context))
     except Exception:
         return None
 
@@ -89,9 +116,9 @@ def session_scope(session_id: Optional[str]) -> Iterator[Optional[str]]:
     token = _session.set(sid)
     otel_token = None
     try:
-        from opentelemetry import baggage, context as otel_context
+        from opentelemetry import context as otel_context
 
-        otel_token = otel_context.attach(baggage.set_baggage(SESSION_KEY, sid))
+        otel_token = otel_context.attach(_session_context(sid))
     except Exception:
         otel_token = None
     previous_user = get_user_context()

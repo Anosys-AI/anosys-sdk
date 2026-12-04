@@ -6,6 +6,7 @@ const { randomBytes } = require('node:crypto');
 
 const { currentAppLevel } = require('../capture.js');
 const { createLogger, isDryRun } = require('../config.js');
+const { activeProvider, propagates, setPropagation } = require('../propagation.js');
 const { AnosysSessionSpanProcessor } = require('../session.js');
 const { optional, otelApi } = require('../suppress.js');
 const { mask } = require('./names.js');
@@ -70,10 +71,10 @@ function resourceOf({ appId, service, env: name, sharing = 'structure', level = 
 function start(options) {
   if (switchedOff()) { tell('xRay is switched off', 'info'); return false; }
   if (!hasKey()) { tell('xRay is off: ANOSYS_API_KEY is not set'); return false; }
-  return state.tracer ? true : setUp(resourceOf(options));
+  return state.tracer ? true : setUp(resourceOf(options), options.propagate);
 }
 
-function setUp(resource) {
+function setUp(resource, propagate) {
   const api = otelApi();
   const base = optional('@opentelemetry/sdk-trace-base');
   const node = optional('@opentelemetry/sdk-trace-node');
@@ -85,20 +86,20 @@ function setUp(resource) {
   // the session first: its attribute is on the span before anything reads it
   const processors = [new AnosysSessionSpanProcessor(), processor];
 
-  const active = api.trace.getTracerProvider();
-  let provider = typeof active.getDelegate === 'function' ? active.getDelegate() : active;
-  const attached = provider._activeSpanProcessor?._spanProcessors;
-  if (typeof provider.addSpanProcessor === 'function') {
+  setPropagation(propagate);
+  let provider = activeProvider();
+  const attached = provider?._activeSpanProcessor?._spanProcessors;
+  if (typeof provider?.addSpanProcessor === 'function') {
     processors.forEach((p) => provider.addSpanProcessor(p));
   } else if (Array.isArray(attached)) {
     attached.push(...processors);
   } else {
     if (!node) { tell(`xRay is off: run ${INSTALL}`); return false; }
-    const isFree = provider.constructor?.name === 'NoopTracerProvider';
+    const isFree = !provider;
     const resources = optional('@opentelemetry/resources');
     const made = resources?.resourceFromAttributes?.(resource) ?? (resources?.Resource ? new resources.Resource(resource) : undefined);
     provider = new node.NodeTracerProvider({ spanProcessors: processors, ...(made ? { resource: (resources.defaultResource?.() ?? resources.Resource.default()).merge(made) } : {}) });
-    if (isFree) provider.register(); // another vendor's provider stays in place; ours is then used for steps only
+    if (isFree) provider.register(propagates() ? {} : { propagator: null }); // another vendor's provider stays in place; ours is then used for steps only
   }
   if ((resource['anosys.sharing_mode'] || '').toLowerCase() === 'masked') {
     // with no key at all, ids change with every start but real ones still never leave

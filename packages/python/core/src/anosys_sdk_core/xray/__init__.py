@@ -25,7 +25,7 @@ from anosys_sdk_core.xray._steps import decision, step
 
 
 def init(app: Any = None, app_id: Any = None, service: Any = None, env: Any = None,
-         sharing: Any = "structure", level: Any = "minimal", **_unknown: Any) -> bool:
+         sharing: Any = "structure", level: Any = "minimal", propagate: Any = None, **_unknown: Any) -> bool:
     """
     Start xRay. Call it once, when the app starts; calling it again changes nothing.
 
@@ -36,12 +36,14 @@ def init(app: Any = None, app_id: Any = None, service: Any = None, env: Any = No
         env: prod, staging or dev (default: ``ANOSYS_ENV``, then dev)
         sharing: sharing mode chosen in AnoSys
         level: instrumentation level chosen in AnoSys
+        propagate: True lets outgoing calls carry trace and session headers, for services that call each
+            other (default: ``ANOSYS_PROPAGATE``, then off)
 
     Returns:
         True when tracing is on.
     """
     try:
-        return _start(app, app_id=app_id, service=service, env=env, sharing=sharing, level=level)
+        return _start(app, app_id=app_id, service=service, env=env, sharing=sharing, level=level, propagate=propagate)
     except Exception as e:
         _tell(f"AnoSys xRay is off ({type(e).__name__})")
         return False

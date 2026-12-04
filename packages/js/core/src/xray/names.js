@@ -63,16 +63,24 @@ function segment(part) {
     .replace(/:(\w+)\([^)]*\)/g, '$1')
     .replace(/\{([^}:]+)[^}]*\}/g, '$1')
     .replace(/<(?:[^>:]*:)?([^>]+)>/g, '$1')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2') // orderId is order_id
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_'));
 }
 
-/** `POST /orders/:order_id/items` -> `api.orders.post_order_id_items`. */
+/**
+ * `POST /orders/:order_id/items` -> `api.orders.post_order_id_items`. A leading `api`, `v1`...
+ * joins the next part that has a name: `GET /api/v1/orders/:id` -> `api.api_v1_orders.get_id`.
+ */
 function routeId(method, template) {
   const verb = segment(String(method || 'get')) || 'get';
   if (template === null || template === undefined) return `api.unmatched.${verb}`;
-  const parts = String(template).split('/').map(segment).filter(Boolean);
-  return [`api.${parts[0] || 'root'}.${verb}`, ...parts.slice(1)].join('_').slice(0, MAX_ID);
+  const found = String(template).split('/').filter(segment);
+  const parts = found.map(segment);
+  const named = (i) => !':{<'.includes(found[i][0]);
+  let n = 1;
+  while (n < parts.length && /^(?:api|v\d+)$/.test(parts[n - 1]) && named(n - 1) && named(n)) n += 1;
+  return [`api.${parts.slice(0, n).join('_') || 'root'}.${verb}`, ...parts.slice(n)].join('_').slice(0, MAX_ID);
 }
 
 /** One span as an AnoSys record (the same columns every AnoSys exporter writes). Times in ms, ids in hex. */

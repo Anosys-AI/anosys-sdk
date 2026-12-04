@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { resolveApiKey, log } from './config.js';
 import { setupApi } from './decorators.js';
 import { extractSpanInfo } from './hooks.js';
-import { acceptsSpan, addStructural, ownsSpan, currentAppLevel, FULL, METADATA, OFF, prepareAppRecord, resolveAppLevel, sendAppRecord, spanToJson, userContextValue, AnosysSessionSpanProcessor } from 'anosys-sdk-core';
+import { acceptsSpan, addStructural, ownsSpan, currentAppLevel, FULL, METADATA, OFF, prepareAppRecord, resolveAppLevel, sendAppRecord, spanToJson, userContextValue, AnosysSessionSpanProcessor, registerTracerProvider } from 'anosys-sdk-core';
 
 // Spans this exporter owns; everything else on a shared provider is left alone
 const OPENAI_SCOPES = ['@opentelemetry/instrumentation-openai', 'openinference.instrumentation.openai'];
@@ -254,7 +254,7 @@ export function setupTracing(apiUrl, useBatchProcessor = false, getUserContext =
     provider = new NodeTracerProvider({
       spanProcessors: spanProcessors,
     });
-    provider.register();
+    registerTracerProvider(provider);
   }
 
   const level = captureLevel ?? _captureLevel ?? currentAppLevel().level;

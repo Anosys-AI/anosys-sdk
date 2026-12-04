@@ -162,6 +162,7 @@ def setup_tracing(
         else:
             logger.info("Creating new global TracerProvider.")
             trace_provider = TracerProvider()
+            trace_provider._anosys_created = True  # not the app's own: see anosys_sdk_core.xray
             trace_provider.add_span_processor(span_processor)
             install_session_processor(trace_provider)
             trace.set_tracer_provider(trace_provider)

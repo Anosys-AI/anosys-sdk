@@ -17,6 +17,7 @@ import requests
 
 from anosys_sdk_core.capture import current_app_level, prepare_app_record
 from anosys_sdk_core.config import fetch_api_key_info
+from anosys_sdk_core.session import propagates
 from anosys_sdk_core.transport import is_dry_run, send_records
 from anosys_sdk_core.util.suppress import suppressed
 from anosys_sdk_core.xray import _app_map, _runtime
@@ -124,6 +125,8 @@ def checks(send_test: bool = False) -> List[Dict[str, str]]:
         level = current_app_level()[0]
         add("switch", PASS, f"tracing is on, collection level {level}")
 
+    if propagates():
+        add("propagate", NOTE, "ANOSYS_PROPAGATE is on: outgoing calls carry trace and session headers")
     if is_dry_run():
         add("dry_run", NOTE, "ANOSYS_DRY_RUN is set: spans are made but nothing is sent")
         return found

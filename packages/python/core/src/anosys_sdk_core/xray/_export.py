@@ -2,12 +2,14 @@
 
 import contextvars
 import logging
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
-from opentelemetry import trace
+from opentelemetry import propagate, trace
+from opentelemetry.propagators.textmap import TextMapPropagator, default_getter, default_setter
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
 from opentelemetry.trace import SpanKind
 
@@ -16,9 +18,10 @@ from anosys_sdk_core.capture import (
     structural_value,
 )
 from anosys_sdk_core.config import resolve_api_key
+from anosys_sdk_core.session import propagates
 from anosys_sdk_core.transport import send_records
 from anosys_sdk_core.util.suppress import suppressed
-from anosys_sdk_core.xray._names import CLIENT_INSTRUMENTORS, build_record
+from anosys_sdk_core.xray._names import CLIENT_INSTRUMENTORS, PROPAGATING, build_record
 
 logger = logging.getLogger("anosys_sdk_core.xray")
 
@@ -220,26 +223,70 @@ class XrayProcessor(BatchSpanProcessor):
             pass
 
 
-def enable_instrumentors(provider: Any) -> List[str]:
-    """Turn on the standard client instrumentors that are installed and not on yet."""
+class QuietPropagator(TextMapPropagator):
+    """The app's propagator, except that calls made inside a span get no headers: they look as they did without xRay."""
+
+    def __init__(self, inner: TextMapPropagator):
+        self._inner = inner
+
+    def inject(self, carrier: Any, context: Any = None, setter: Any = default_setter) -> None:
+        span = trace.get_current_span(context).get_span_context()
+        if span.is_remote or not span.is_valid:  # the app passes a context on by itself
+            self._inner.inject(carrier, context, setter)
+
+    def extract(self, carrier: Any, context: Any = None, getter: Any = default_getter) -> Any:
+        return self._inner.extract(carrier, context, getter)
+
+    @property
+    def fields(self) -> Any:
+        return self._inner.fields
+
+
+def _keep_quiet(already_on: bool) -> bool:
+    """Keep headers off outgoing calls. False when the app chose its own propagation, which stays as it is."""
+    current = propagate.get_global_textmap()
+    if already_on or os.environ.get("OTEL_PROPAGATORS") or set(current.fields) != {"traceparent", "tracestate", "baggage"}:
+        return False
+    propagate.set_global_textmap(QuietPropagator(current))
+    return True
+
+
+def enable_instrumentors(provider: Any, ours: bool) -> List[str]:
+    """
+    Turn on the standard client instrumentors that are installed and not on yet. ``ours``: AnoSys
+    created the provider. Otherwise those that add headers stay off, unless propagation was asked for.
+    """
     try:
         from importlib.metadata import entry_points
 
         from opentelemetry.instrumentation.dependencies import get_dependency_conflicts
     except ImportError:
         return []
-    on = []
+    found = []
     for entry in entry_points(group="opentelemetry_instrumentor"):
         if entry.name not in CLIENT_INSTRUMENTORS:
             continue
         try:
-            instrumentor = entry.load()()
+            found.append((entry.name, entry.load()()))
+        except Exception as e:
+            logger.debug("xRay left the %s instrumentor off (%s)", entry.name, type(e).__name__)
+    on_already = any(i.is_instrumented_by_opentelemetry for name, i in found if name in PROPAGATING)
+    headers = propagates()
+    # an AnoSys logger's provider was there before: the app's own instrumentors already send headers
+    quiet = not headers and ours and _keep_quiet(on_already and hasattr(provider, "_anosys_created"))
+    on = []
+    for name, instrumentor in found:
+        try:
             if instrumentor.is_instrumented_by_opentelemetry:
+                continue
+            if name in PROPAGATING and not (headers or quiet):
+                logger.info("xRay left %s to the app's own OpenTelemetry setup", name)
                 continue
             if get_dependency_conflicts(instrumentor.instrumentation_dependencies()):
                 continue  # the library itself is not installed
-            instrumentor.instrument(tracer_provider=provider)
-            on.append(entry.name)
+            options = {"propagator": propagate.get_global_textmap()} if quiet and name == "botocore" else {}
+            instrumentor.instrument(tracer_provider=provider, **options)
+            on.append(name)
         except Exception as e:
-            logger.debug("xRay left the %s instrumentor off (%s)", entry.name, type(e).__name__)
+            logger.debug("xRay left the %s instrumentor off (%s)", name, type(e).__name__)
     return on

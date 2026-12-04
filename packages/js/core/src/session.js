@@ -19,6 +19,8 @@
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 
+const { propagates } = require('./propagation.js');
+
 const SESSION_KEY = 'anosys.app_session';
 const BAGGAGE_HEADER = 'baggage';
 const LEGACY_HEADER = 'x-anosys-session';
@@ -58,11 +60,16 @@ function sessionFromHeaders(baggage = null, legacy = null) {
   return parseBaggage(baggage) || validSession(Array.isArray(legacy) ? legacy[0] : legacy);
 }
 
+const contextKey = (api) => api.createContextKey(SESSION_KEY); // the same key for every call
+
 function otelBaggageSession(ctx) {
   const api = otelApi();
   if (!api) return null;
   try {
-    const bag = api.propagation.getBaggage(ctx || api.context.active());
+    const context = ctx || api.context.active();
+    const own = validSession(context.getValue(contextKey(api)));
+    if (own) return own;
+    const bag = api.propagation.getBaggage(context);
     const entry = bag && bag.getEntry(SESSION_KEY);
     return entry ? validSession(entry.value) : null;
   } catch (e) { return null; }
@@ -80,11 +87,17 @@ function withSession(sessionId, fn) {
   const api = otelApi();
   const run = () => _store.run(sid, fn);
   if (!api) return run();
+  let context;
   try {
-    const active = api.context.active();
-    const bag = (api.propagation.getBaggage(active) || api.propagation.createBaggage()).setEntry(SESSION_KEY, { value: sid });
-    return api.context.with(api.propagation.setBaggage(active, bag), run);
+    context = api.context.active().setValue(contextKey(api), sid);
+    const bag = api.propagation.getBaggage(context);
+    if (propagates()) { // other services get the session too
+      context = api.propagation.setBaggage(context, (bag || api.propagation.createBaggage()).setEntry(SESSION_KEY, { value: sid }));
+    } else if (bag?.getEntry(SESSION_KEY)) { // put there by OTel HTTP instrumentation
+      context = api.propagation.setBaggage(context, bag.removeEntry(SESSION_KEY));
+    }
   } catch (e) { return run(); }
+  return api.context.with(context, run);
 }
 
 /** Run `fn` outside any request: background work must not inherit the session of whoever woke it. */

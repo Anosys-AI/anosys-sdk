@@ -149,4 +149,5 @@ exports.resolveMcpKeyFromEnv = mcpInstaller.resolveMcpKeyFromEnv;
 exports.promptHidden = mcpInstaller.promptHidden;
 exports.applyInstallMcpOptions = mcpInstaller.applyInstallMcpOptions;
 exports.runMcpSubcommand = mcpInstaller.runMcpSubcommand;
+exports.registerTracerProvider = require('./propagation.js').registerTracerProvider;
 exports.xray = require('./xray/index.js');

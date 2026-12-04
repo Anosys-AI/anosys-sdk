@@ -148,9 +148,9 @@ describe('xray in an app', { skip: !OTEL }, () => {
       assert.deepEqual(result, [[200, '{"id":"42secret"}'], [500, 'TypeError'], [200, 'ab'], [200, 'thing'], [200, 'x'], [404, '']]);
       const requests = records.filter((r) => r.otel_kind === 'SERVER');
       assert.deepEqual(requests.map((r) => [r.otel_name, r.otel_status_code, attributes(r)['http.response.status_code']]), [
-        ['api.orders.post_orderid_pay', 'OK', 200],
+        ['api.orders.post_order_id_pay', 'OK', 200],
         ['api.orders.get_boom', 'ERROR', 500],
-        ['api.orders.get_orderid_sub_items_item', 'OK', 200],
+        ['api.orders.get_order_id_sub_items_item', 'OK', 200],
         ['api.t.get_tenant_thing_id', 'OK', 200],
         ['api.pattern.get_x', 'OK', 200],
         ['api.unmatched.get', 'OK', 404],
@@ -182,7 +182,7 @@ describe('xray in an app', { skip: !OTEL }, () => {
     const { records } = await app('express', ['express'], { SHARING: 'masked' });
     assert.ok(records.length);
     assert.doesNotMatch(JSON.stringify(records), /orders|tenant|secret/);
-    assert.ok(records.some((r) => r.otel_name === names.mask('api.orders.post_orderid_pay', 'app-1')));
+    assert.ok(records.some((r) => r.otel_name === names.mask('api.orders.post_order_id_pay', 'app-1')));
   });
 
   it('uploads are not traced, nor are calls outside any request', async () => {
@@ -190,6 +190,24 @@ describe('xray in an app', { skip: !OTEL }, () => {
     assert.deepEqual(records.map((r) => r.otel_name), ['fn.a.b']);
     assert.ok(uploads.every((headers) => !headers.traceparent));
   });
+
+  for (const [name, env, calls] of [
+    ['by default', {}, ['', '']],
+    ['with an AnoSys logger started before', { LOGGER: 'before' }, ['', '']],
+    ['with an AnoSys logger started after', { LOGGER: 'after' }, ['', '']],
+    ['propagate: true', { ASKED: 'true' }, ['baggage,traceparent', 'baggage,traceparent']],
+    ['ANOSYS_PROPAGATE', { ANOSYS_PROPAGATE: 'true' }, ['baggage,traceparent', 'baggage,traceparent']],
+    ['propagate: false', { ANOSYS_PROPAGATE: 'true', ASKED: 'false' }, ['', '']],
+    ["the app's own provider", { OWN_PROVIDER: '1' }, ['', '']],
+    ["the app's own provider and instrumentation", { OWN_PROVIDER: '1', OWN_HTTP: '1' }, ['', 'traceparent']],
+  ]) {
+    it(`headers of outgoing calls: ${name}`, { skip: !CLIENTS || (env.LOGGER && !installed('anosys-sdk-anthropic')) }, async () => {
+      const got = await app('headers', [], env);
+      assert.deepEqual(got.calls.map((h) => ['baggage', 'traceparent', 'tracestate'].filter((k) => h[k]).join()), calls, got.stderr);
+      assert.equal(JSON.stringify(got.calls).includes(SESSION), calls[0].includes('baggage'));
+      assert.equal(attributes(got.records.find((r) => r.otel_name === 'fn.a.b'))['anosys.app_session'], SESSION);
+    });
+  }
 
   it('joins an existing provider; records under an unsent span join its parent', async () => {
     const { on, result, records } = await app('logger', [], { OWN_PROVIDER: '1' });
@@ -247,6 +265,9 @@ describe('anosys-xray command', () => {
     const off = await cli(['doctor'], { ANOSYS_ENABLED: 'false', ANOSYS_DRY_RUN: '1' });
     assert.match(off.stdout, /^FIX +ANOSYS_ENABLED/m);
     assert.match(off.stdout, /^NOTE +ANOSYS_DRY_RUN/m);
+    assert.doesNotMatch(off.stdout, /PROPAGATE/);
+    const on = await cli(['doctor'], { ANOSYS_PROPAGATE: 'true', ANOSYS_DRY_RUN: '1' });
+    assert.match(on.stdout, /^NOTE +ANOSYS_PROPAGATE is on/m);
   });
 
   it('doctor sends a record only when asked', { skip: !OTEL }, async () => {

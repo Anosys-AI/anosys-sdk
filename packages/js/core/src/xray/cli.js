@@ -11,6 +11,7 @@ const { parseArgs } = require('node:util');
 
 const { currentAppLevel, prepareAppRecord } = require('../capture.js');
 const { fetchApiKeyInfo, isDryRun } = require('../config.js');
+const { propagates } = require('../propagation.js');
 const { optional, suppressed } = require('../suppress.js');
 const { sendRecords } = require('../transport.js');
 const appMap = require('./appMap.js');
@@ -101,6 +102,7 @@ async function checks(withTest = false) {
   } else {
     add('switch', PASS, `tracing is on, collection level ${currentAppLevel().level}`);
   }
+  if (propagates()) add('propagate', NOTE, 'ANOSYS_PROPAGATE is on: outgoing calls carry trace and session headers');
   if (isDryRun()) {
     add('dry_run', NOTE, 'ANOSYS_DRY_RUN is set: spans are made but nothing is sent');
     return found;
