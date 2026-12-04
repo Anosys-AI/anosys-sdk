@@ -9,6 +9,14 @@
  * a default site), and the key never appears in logs.
  */
 
+const { suppressed } = require('./suppress.js');
+
+// Stands in for the ingestion URL in a dry run, so everything starts as usual without a key
+const DRY_RUN_URL = 'https://dry-run.invalid/';
+
+/** ANOSYS_DRY_RUN=true: spans and records are made as usual and every upload is dropped (for test suites). */
+const isDryRun = () => ['1', 'true', 'yes', 'on'].includes(String(process.env.ANOSYS_DRY_RUN || '').trim().toLowerCase());
+
 const RESOLVER_URL = () => process.env.ANOSYS_RESOLVER_URL || 'https://console.anosys.ai/api/resolveapikeys';
 const LEVELS = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 };
 
@@ -38,18 +46,18 @@ async function fetchApiKeyInfo(apiKey, { timeout = 10000, userAgent = null } = {
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (userAgent) headers['User-Agent'] = userAgent;
   const resolver = RESOLVER_URL();
-  let res = await fetch(resolver, {
+  let res = await suppressed(() => fetch(resolver, {
     method: 'POST',
     headers,
     body: JSON.stringify({ apikey: apiKey, type: 'anosys' }),
     signal: AbortSignal.timeout(timeout),
-  });
+  }));
   if (res.status === 404 || res.status === 405) {
     const url = new URL(resolver);
     url.searchParams.set('apikey', apiKey);
     const getHeaders = { Accept: 'application/json' };
     if (userAgent) getHeaders['User-Agent'] = userAgent;
-    res = await fetch(url, { headers: getHeaders, signal: AbortSignal.timeout(timeout) });
+    res = await suppressed(() => fetch(url, { headers: getHeaders, signal: AbortSignal.timeout(timeout) }));
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -88,6 +96,7 @@ async function checkApiKeyType(apiKey, type, { timeout = 10000, userAgent = null
 }
 
 async function resolveApiKey(apiKey = null, timeout = 10000) {
+  if (isDryRun()) return DRY_RUN_URL; // never contacted: the transport drops every upload
   const explicit = (process.env.ANOSYS_API_URL || '').trim();
   if (explicit) return explicit; // a self-hosted or test endpoint set on purpose
   const key = apiKey ?? process.env.ANOSYS_API_KEY;
@@ -105,4 +114,4 @@ async function resolveApiKey(apiKey = null, timeout = 10000) {
   }
 }
 
-module.exports = { checkApiKeyType, createLogger, fetchApiKeyInfo, resolveApiKey, validateApiKeyType };
+module.exports = { checkApiKeyType, createLogger, fetchApiKeyInfo, isDryRun, resolveApiKey, validateApiKeyType };

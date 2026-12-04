@@ -1,0 +1,155 @@
+'use strict';
+
+/** Start-up, kill switch and spans — JS port of Python `xray/_runtime.py`. */
+
+const { randomBytes } = require('node:crypto');
+
+const { currentAppLevel } = require('../capture.js');
+const { createLogger, isDryRun } = require('../config.js');
+const { AnosysSessionSpanProcessor } = require('../session.js');
+const { optional, otelApi } = require('../suppress.js');
+const { mask } = require('./names.js');
+
+const log = createLogger('xray');
+const OFF = new Set(['0', 'false', 'no', 'off']);
+const ENVS = { production: 'prod', development: 'dev', stage: 'staging' };
+const VERSION_VARS = ['ANOSYS_SERVICE_VERSION', 'GIT_SHA', 'GIT_COMMIT', 'SOURCE_VERSION', 'HEROKU_SLUG_COMMIT',
+  'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA', 'VERCEL_GIT_COMMIT_SHA', 'K_REVISION'];
+// These OpenTelemetry releases work together; the newest ones of each package do not
+const INSTALL = 'npm install @opentelemetry/api@1.9 @opentelemetry/sdk-trace-node@2';
+const INSTALL_CLIENTS = 'npm install @opentelemetry/instrumentation-http@0.223 @opentelemetry/instrumentation-undici@0.33';
+
+const state = { tracer: null, processor: null, maskKey: null };
+const told = new Set();
+
+const env = (name) => String(process.env[name] || '').trim();
+
+/** The kill switches: ANOSYS_ENABLED=false, ANOSYS_DISABLE=1, or collection level off. */
+function switchedOff() {
+  if (OFF.has(env('ANOSYS_ENABLED').toLowerCase())) return true;
+  try { return currentAppLevel().level === 'off'; } catch { return false; }
+}
+
+const hasKey = () => isDryRun() || Boolean(env('ANOSYS_API_KEY') || env('ANOSYS_API_URL'));
+
+/** Log one line, once per process. */
+function tell(message, level = 'warn') {
+  if (told.has(message)) return;
+  told.add(message);
+  log[level](message);
+}
+
+function serviceVersion() {
+  for (const name of VERSION_VARS) if (env(name)) return env(name).slice(0, 64);
+  return null;
+}
+
+function environment(value) {
+  const text = String(value || env('ANOSYS_ENV') || 'dev').trim().toLowerCase();
+  return (Object.hasOwn(ENVS, text) ? ENVS[text] : text).slice(0, 32);
+}
+
+const maskKeyFor = (appId) => env('ANOSYS_MASK_KEY') || (appId ? String(appId) : null);
+
+/** `realId` as it is sent: itself, or its alias in masked sharing. */
+const shown = (realId, workflow = false) => (state.maskKey === null ? realId : mask(realId, state.maskKey, workflow));
+
+function resourceOf({ appId, service, env: name, sharing = 'structure', level = 'minimal' }) {
+  const values = {
+    'service.name': service || env('OTEL_SERVICE_NAME'),
+    'service.version': serviceVersion(),
+    'anosys.env': environment(name),
+    'anosys.app_id': appId || env('ANOSYS_APP_ID'),
+    'anosys.mode': 'live',
+    'anosys.instrumentation_level': level,
+    'anosys.sharing_mode': sharing,
+  };
+  return Object.fromEntries(Object.entries(values).filter(([, v]) => v).map(([k, v]) => [k, String(v).slice(0, 128)]));
+}
+
+function start(options) {
+  if (switchedOff()) { tell('xRay is switched off', 'info'); return false; }
+  if (!hasKey()) { tell('xRay is off: ANOSYS_API_KEY is not set'); return false; }
+  return state.tracer ? true : setUp(resourceOf(options));
+}
+
+function setUp(resource) {
+  const api = otelApi();
+  const base = optional('@opentelemetry/sdk-trace-base');
+  const node = optional('@opentelemetry/sdk-trace-node');
+  if (!api || !(base || node)) { tell(`xRay is off: run ${INSTALL}`); return false; }
+  if (!resource['anosys.app_id']) tell('xRay: no appId given; spans are not tied to an app');
+  const { XrayExporter, XrayProcessor, TRACER_NAME, enableInstrumentations } = require('./export.js');
+  const exporter = new XrayExporter(resource);
+  const processor = new XrayProcessor(exporter, resource, (base || node).BatchSpanProcessor);
+  // the session first: its attribute is on the span before anything reads it
+  const processors = [new AnosysSessionSpanProcessor(), processor];
+
+  const active = api.trace.getTracerProvider();
+  let provider = typeof active.getDelegate === 'function' ? active.getDelegate() : active;
+  const attached = provider._activeSpanProcessor?._spanProcessors;
+  if (typeof provider.addSpanProcessor === 'function') {
+    processors.forEach((p) => provider.addSpanProcessor(p));
+  } else if (Array.isArray(attached)) {
+    attached.push(...processors);
+  } else {
+    if (!node) { tell(`xRay is off: run ${INSTALL}`); return false; }
+    const isFree = provider.constructor?.name === 'NoopTracerProvider';
+    const resources = optional('@opentelemetry/resources');
+    const made = resources?.resourceFromAttributes?.(resource) ?? (resources?.Resource ? new resources.Resource(resource) : undefined);
+    provider = new node.NodeTracerProvider({ spanProcessors: processors, ...(made ? { resource: (resources.defaultResource?.() ?? resources.Resource.default()).merge(made) } : {}) });
+    if (isFree) provider.register(); // another vendor's provider stays in place; ours is then used for steps only
+  }
+  if ((resource['anosys.sharing_mode'] || '').toLowerCase() === 'masked') {
+    // with no key at all, ids change with every start but real ones still never leave
+    state.maskKey = maskKeyFor(resource['anosys.app_id']) || randomBytes(16).toString('hex');
+  }
+  state.processor = processor;
+  state.tracer = provider.getTracer(TRACER_NAME);
+  process.once('beforeExit', () => {
+    exporter.closing();
+    processor.forceFlush().catch(() => {}).then(() => exporter.reopen()); // something else may keep the process going
+  });
+  enableInstrumentations(provider);
+  return true;
+}
+
+/** Send what is queued now (short-lived scripts, serverless handlers). Never rejects. */
+async function flush(ms = 5000) {
+  if (!state.processor) return true;
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); });
+  try { return await Promise.race([state.processor.forceFlush().then(() => true, () => false), late]); } finally { clearTimeout(timer); }
+}
+
+/** A new span and the context to run its code in, or null when xRay is off or anything goes wrong. */
+function openScope(name, attributes, server = false) {
+  if (!state.tracer) return null;
+  try {
+    const api = otelApi();
+    if (state.maskKey !== null) {
+      name = shown(name);
+      attributes = { ...attributes, 'anosys.node_id': name };
+      if (attributes['anosys.workflow_id']) attributes['anosys.workflow_id'] = shown(attributes['anosys.workflow_id'], true);
+    }
+    const span = state.tracer.startSpan(name, { attributes, kind: server ? 1 : 0 });
+    return { span, run: api.context.with.bind(api.context, api.trace.setSpan(api.context.active(), span)) };
+  } catch { return null; }
+}
+
+/** Close the span. Only the class of `error` is kept, never its message. */
+function endScope(scope, { error = null, failed = false, attributes = {} } = {}) {
+  try {
+    for (const [key, value] of Object.entries(attributes)) {
+      if (value !== null && value !== undefined) scope.span.setAttribute(key, value);
+    }
+    if (error && !failed) {
+      const name = error.thrown?.constructor?.name;
+      scope.span.setAttribute('error.type', typeof name === 'string' && name ? name.slice(0, 128) : 'Error');
+    }
+    scope.span.setStatus({ code: failed || error ? 2 : 1 });
+    scope.span.end();
+  } catch { /* telemetry only */ }
+}
+
+module.exports = { INSTALL, INSTALL_CLIENTS, OFF, endScope, flush, maskKeyFor, openScope, serviceVersion, shown, start, state, switchedOff, tell };

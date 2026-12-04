@@ -27,6 +27,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from anosys_sdk_core.util.suppress import suppressed
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_BATCH_BYTES = 10_000_000
@@ -40,6 +42,15 @@ PAUSE_STATUS = {401, 403}
 # Content fields truncated first when a single record is too large
 TRUNCATE_FIRST = ("cvs199", "raw", "tool_use_result", "cvs26", "file_states")
 TRUNCATION_MARK = "...[truncated: original {size} bytes]"
+
+
+# Stands in for the ingestion URL in a dry run, so everything starts as usual without a key
+DRY_RUN_URL = "https://dry-run.invalid/"
+
+
+def is_dry_run() -> bool:
+    """ANOSYS_DRY_RUN=true: spans and records are made as usual and every upload is dropped (for test suites)."""
+    return os.environ.get("ANOSYS_DRY_RUN", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def max_batch_bytes() -> int:
@@ -154,15 +165,16 @@ def post_record(url: str, record: Dict[str, Any], timeout: float = 5,
     the response, or None when the record had to be dropped. Used by the
     application SDKs, which send one span or call per request.
     """
-    if not url:
-        return None  # no ingestion endpoint (missing or unresolvable API key)
+    if not url or is_dry_run():
+        return None  # no ingestion endpoint (missing or unresolvable API key), or a dry run
     fitted = fit_record(record)
     if fitted is None:
         return None
     if post is None:
         import requests
         post = requests.post
-    return post(url, json=fitted, timeout=timeout, headers=headers)
+    with suppressed():
+        return post(url, json=fitted, timeout=timeout, headers=headers)
 
 
 # ── background sending for the application SDKs ────────────────────────────────
@@ -283,6 +295,8 @@ def send_records(
         should pause collection, if any. Permanently rejected records are
         dropped and logged.
     """
+    if is_dry_run():
+        return len(records), [], None
     if post is None:
         import requests
         post = requests.post
@@ -303,7 +317,8 @@ def send_records(
             continue
         try:
             request_timeout = timeout if remaining is None else min(timeout, remaining)
-            response = post(url, json=chunk, headers=headers or {}, timeout=request_timeout)
+            with suppressed():
+                response = post(url, json=chunk, headers=headers or {}, timeout=request_timeout)
             status = getattr(response, "status_code", 200)
         except Exception as e:  # timeout, connection error
             logger.warning("Ingestion unreachable (%s); %d record(s) kept for retry", type(e).__name__, len(chunk))
@@ -473,6 +488,8 @@ def deliver(
 
     Returns the number of records accepted. Does nothing while paused.
     """
+    if is_dry_run():
+        return 0  # nothing is sent, and records already waiting for a retry stay queued
     if is_paused(pause_marker):
         logger.info("Collection paused after an authorization error; nothing sent")
         return 0

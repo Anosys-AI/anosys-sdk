@@ -1,0 +1,287 @@
+// xRay: live tracing, the app map and the command line. Everything is sent to a local server.
+import { describe, it, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+import { xray } from '../src/index.js';
+import * as names from '../src/xray/names.js';
+import * as appMap from '../src/xray/appMap.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+const CASES = JSON.parse(fs.readFileSync(path.resolve(here, '../../../fixtures/xray_cases.json')));
+const SESSION = '093a21d9-f8cc-4ad9-a7c2-36671127136d';
+const installed = (name) => { try { require.resolve(name); return true; } catch { return false; } };
+const OTEL = installed('@opentelemetry/sdk-trace-node');
+const CLIENTS = installed('@opentelemetry/instrumentation-http') && installed('@opentelemetry/instrumentation-undici');
+const attributes = (record) => JSON.parse(record.cvs18);
+
+function run(file, args, env = {}, cwd = here) {
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ANOSYS_|^NODE_TEST/.test(k)));
+  return new Promise((resolve) => {
+    execFile(process.execPath, [path.resolve(here, file), ...args], {
+      cwd,
+      env: { ...clean, ANOSYS_RESOLVER_URL: 'http://127.0.0.1:9/none', ANOSYS_CONSENT_FILE: path.join(os.tmpdir(), 'anosys-none.json'), ...env },
+    }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+  });
+}
+
+async function app(scenario, args = [], env = {}) {
+  const { stdout, stderr } = await run('xray.app.cjs', [scenario, ...args], env);
+  assert.ok(stdout.trim(), stderr);
+  return { ...JSON.parse(stdout.trim().split('\n').pop()), stderr };
+}
+
+describe('xray shared cases', () => {
+  it('route ids, masks, outcomes and ids match Python', () => {
+    for (const c of CASES.routes) assert.equal(names.routeId(c.method, c.template), c.expected);
+    for (const c of CASES.masks) assert.equal(names.mask(c.id, c.key, c.workflow), c.expected);
+    for (const c of CASES.outcomes) assert.equal(names.outcomeLabel(c.value), c.expected, JSON.stringify(c.value));
+    for (const c of CASES.ids) assert.equal(names.cleanId(c.value), c.expected);
+  });
+
+  for (const [sharing, expected] of Object.entries(CASES.map.rows)) {
+    it(`map rows (${sharing}) carry what the console reads`, () => {
+      const rows = appMap.records(appMap.validate({ ...CASES.map.file, sharing }), 'run-1');
+      const spans = rows.map((r) => r.otel_span_id);
+      assert.equal(new Set(spans).size, rows.length);
+      assert.equal(rows.length, expected.length);
+      rows.forEach((row, i) => {
+        const a = attributes(row);
+        for (const [key, value] of Object.entries(expected[i].attributes)) assert.equal(a[key], value);
+        assert.equal(row.otel_parent_span_id ? spans.indexOf(row.otel_parent_span_id) : null, expected[i].parent);
+        assert.deepEqual(
+          [a['anosys.mode'], a['anosys.app_id'], a['anosys.discovery_run_id'], a['anosys.discovery_seq']],
+          ['discovery', 'app-1', 'run-1', i + 1],
+        );
+        assert.notEqual(row.otel_span_id, row.otel_trace_id);
+        assert.equal('anosys.code_ref' in a, 'anosys.code_ref' in expected[i].attributes);
+      });
+      if (sharing === 'masked') assert.doesNotMatch(JSON.stringify(rows), /orders|checkout|cart/);
+    });
+  }
+
+  it('says what is wrong with a map', () => {
+    for (const c of CASES.bad_maps) {
+      assert.throws(() => appMap.validate(c.file), (e) => { assert.deepEqual(e.problems, c.problems); return true; }, c.why);
+    }
+  });
+});
+
+describe('xray.step keeps functions as they are', () => {
+  before(() => {
+    process.env.ANOSYS_DRY_RUN = 'true'; // real spans, nothing sent
+    if (OTEL) assert.equal(xray.init({ appId: 'a', service: 's' }), true);
+    delete process.env.ANOSYS_DRY_RUN;
+    process.env.ANOSYS_API_URL = 'http://127.0.0.1:9/none';
+  });
+
+  it('sync and async results, errors, this, name and length', async () => {
+    const error = new Error('x');
+    const add = xray.step('fn.a.add', function add(a, b) { return this.base + a + b; });
+    assert.equal(add.name, 'add');
+    assert.equal(add.length, 2);
+    assert.equal(add.call({ base: 1 }, 2, 3), 6);
+    assert.throws(() => xray.step('fn.a.b', () => { throw error; })(), (e) => e === error);
+    assert.equal(await xray.step('fn.a.b', async () => 5)(), 5);
+    await assert.rejects(xray.step('fn.a.b', async () => { throw error; })(), (e) => e === error);
+    class Thing { constructor(v) { this.v = v; } }
+    const Wrapped = xray.step('fn.a.thing', Thing);
+    assert.ok(new Wrapped(1) instanceof Thing);
+    assert.equal(xray.step('fn.a.b', 'not a function'), 'not a function');
+    assert.equal(xray.step('fn.a.b', () => 1, null)(), 1);
+  });
+
+  it('leaves promise subclasses and lazy thenables alone', () => {
+    class Query extends Promise {}
+    const query = Query.resolve(1);
+    const lazy = { runs: 0, then(ok) { this.runs += 1; ok(1); } };
+    assert.equal(xray.step('data.a.b', () => query)(), query);
+    assert.equal(xray.step('data.a.b', () => lazy)(), lazy);
+    assert.equal(lazy.runs, 0);
+  });
+
+  it('generators: values, return, throw, early exit', async () => {
+    let closed = 0;
+    const gen = xray.step('fn.a.gen', function* gen(n) {
+      try { for (let i = 0; i < n; i++) { const got = yield i; if (got) yield got; } return 'end'; } finally { closed += 1; }
+    });
+    assert.deepEqual([...gen(3)], [0, 1, 2]);
+    const g = gen(2);
+    assert.deepEqual([g.next(), g.next('sent'), g.return('r')], [{ value: 0, done: false }, { value: 'sent', done: false }, { value: 'r', done: true }]);
+    const boom = new Error('x');
+    const t = gen(2);
+    t.next();
+    assert.throws(() => t.throw(boom), (e) => e === boom);
+    assert.equal(closed, 3);
+    const stream = xray.step('agent.a.stream', async function* stream() { try { yield 'a'; yield 'b'; } finally { closed += 1; } });
+    const seen = [];
+    for await (const part of stream()) { seen.push(part); if (part === 'b') break; }
+    assert.deepEqual(seen, ['a', 'b']);
+    assert.equal(closed, 4);
+  });
+
+  it('puts the context back', { skip: !OTEL }, async () => {
+    const { trace } = require('@opentelemetry/api');
+    const inside = [];
+    const gen = xray.step('fn.a.gen', function* gen() { inside.push(trace.getActiveSpan()); yield 1; inside.push(trace.getActiveSpan()); });
+    for (const _ of gen()) assert.equal(trace.getActiveSpan(), undefined);
+    await xray.step('fn.a.b', async () => { await null; inside.push(trace.getActiveSpan()); })();
+    assert.equal(trace.getActiveSpan(), undefined);
+    assert.equal(inside.length, 3);
+    assert.ok(inside.every(Boolean));
+    assert.equal(inside[0], inside[1]);
+  });
+});
+
+describe('xray in an app', { skip: !OTEL }, () => {
+  for (const name of ['express', 'express4']) {
+    it(`${name}: requests, steps and client calls`, { skip: !installed(name) }, async () => {
+      const { on, result, records } = await app('express', [name]);
+      assert.deepEqual(on, [true, true]);
+      assert.deepEqual(result, [[200, '{"id":"42secret"}'], [500, 'TypeError'], [200, 'ab'], [200, 'thing'], [200, 'x'], [404, '']]);
+      const requests = records.filter((r) => r.otel_kind === 'SERVER');
+      assert.deepEqual(requests.map((r) => [r.otel_name, r.otel_status_code, attributes(r)['http.response.status_code']]), [
+        ['api.orders.post_orderid_pay', 'OK', 200],
+        ['api.orders.get_boom', 'ERROR', 500],
+        ['api.orders.get_orderid_sub_items_item', 'OK', 200],
+        ['api.t.get_tenant_thing_id', 'OK', 200],
+        ['api.pattern.get_x', 'OK', 200],
+        ['api.unmatched.get', 'OK', 404],
+      ]);
+      const step = records.find((r) => r.otel_name === 'data.orders.load');
+      assert.equal(step.otel_parent_span_id, requests[0].otel_span_id);
+      const decision = records.find((r) => r.otel_name === 'fn.orders.check');
+      assert.equal(decision.otel_parent_span_id, step.otel_span_id);
+      assert.equal(attributes(decision)['anosys.condition'], 'approved');
+      if (CLIENTS) {
+        const calls = records.filter((r) => r.otel_kind === 'CLIENT');
+        assert.equal(calls.length, 2);
+        for (const call of calls) {
+          assert.equal(call.otel_parent_span_id, step.otel_span_id);
+          assert.equal(attributes(call)['server.address'], '127.0.0.1');
+        }
+      }
+      for (const record of records) assert.equal(attributes(record)['anosys.app_session'], SESSION);
+      const resource = JSON.parse(records[0].otel_resource);
+      assert.deepEqual(
+        ['service.name', 'anosys.env', 'anosys.app_id', 'anosys.mode'].map((k) => resource[k]),
+        ['shop', 'prod', 'app-1', 'live'],
+      );
+      assert.doesNotMatch(JSON.stringify(records), /secret/);
+    });
+  }
+
+  it('masked sharing sends aliases only', { skip: !installed('express') }, async () => {
+    const { records } = await app('express', ['express'], { SHARING: 'masked' });
+    assert.ok(records.length);
+    assert.doesNotMatch(JSON.stringify(records), /orders|tenant|secret/);
+    assert.ok(records.some((r) => r.otel_name === names.mask('api.orders.post_orderid_pay', 'app-1')));
+  });
+
+  it('uploads are not traced, nor are calls outside any request', async () => {
+    const { records, uploads } = await app('outside');
+    assert.deepEqual(records.map((r) => r.otel_name), ['fn.a.b']);
+    assert.ok(uploads.every((headers) => !headers.traceparent));
+  });
+
+  it('joins an existing provider; records under an unsent span join its parent', async () => {
+    const { on, result, records } = await app('logger', [], { OWN_PROVIDER: '1' });
+    assert.deepEqual(on, [true, true]);
+    assert.equal(result, null);
+    assert.deepEqual(records.map((r) => [r.otel_name, r.otel_parent_span_id]), [['fn.a.inner', undefined]]);
+  });
+
+  it('sends what is queued when the process ends', async () => {
+    const { records } = await app('exit');
+    assert.deepEqual(records.map((r) => r.otel_name), ['fn.a.b']);
+  });
+
+  for (const [name, env, on] of [
+    ['kill switch', { ANOSYS_ENABLED: 'off' }, false], ['no key', { NO_KEY: '1' }, false], ['dry run', { ANOSYS_DRY_RUN: 'true', NO_KEY: '1' }, true],
+  ]) {
+    it(`${name}: the app works, nothing is sent`, { skip: !installed('express') }, async () => {
+      const got = await app('express', ['express'], env);
+      assert.deepEqual(got.on, [on, on]);
+      assert.deepEqual(got.result[0], [200, '{"id":"42secret"}']);
+      assert.equal(got.uploads.length, 0);
+      const lines = got.stderr.split('\n').filter((l) => l.includes('xRay'));
+      assert.equal(lines.length, name === 'no key' ? 1 : 0);
+    });
+  }
+});
+
+describe('anosys-xray command', () => {
+  const cli = (args, env, cwd) => run('../src/xray/cli.js', args, env, cwd);
+  const folder = (file) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anosys-xray-'));
+    if (file) fs.writeFileSync(path.join(dir, 'anosys-map.json'), JSON.stringify(file));
+    return dir;
+  };
+  async function withServer(fn) {
+    const records = [];
+    const methods = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      methods.push(req.method);
+      req.on('data', (d) => { body += d; }).on('end', () => { if (body) records.push(...[].concat(JSON.parse(body))); res.end(); });
+    });
+    await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
+    try { await fn(`http://127.0.0.1:${server.address().port}/ingest`, records, methods); } finally { server.close(); server.closeAllConnections(); }
+  }
+
+  it('doctor: what to fix, never the key', { skip: !OTEL }, async () => {
+    const missing = await cli(['doctor']);
+    assert.equal(missing.code, 1);
+    assert.match(missing.stdout, /^FIX +ANOSYS_API_KEY is not set$/m);
+    const unreachable = await cli(['doctor', '--json'], { ANOSYS_API_KEY: 'very-secret-key' });
+    assert.equal(unreachable.code, 1);
+    assert.equal(JSON.parse(unreachable.stdout).ok, false);
+    assert.doesNotMatch(unreachable.stdout + unreachable.stderr, /very-secret-key/);
+    const off = await cli(['doctor'], { ANOSYS_ENABLED: 'false', ANOSYS_DRY_RUN: '1' });
+    assert.match(off.stdout, /^FIX +ANOSYS_ENABLED/m);
+    assert.match(off.stdout, /^NOTE +ANOSYS_DRY_RUN/m);
+  });
+
+  it('doctor sends a record only when asked', { skip: !OTEL }, async () => {
+    await withServer(async (url, records, methods) => {
+      assert.equal((await cli(['doctor'], { ANOSYS_API_URL: url })).code, 0);
+      assert.deepEqual([methods, records.length], [['HEAD'], 0]);
+      assert.equal((await cli(['doctor', '--send-test'], { ANOSYS_API_URL: url })).code, 0);
+      assert.equal(attributes(records[0])['anosys.env'], 'test');
+    });
+  });
+
+  it('map sends every row once, and keeps real names local when masked', async () => {
+    await withServer(async (url, records) => {
+      const { file, rows } = CASES.map;
+      assert.equal((await cli(['map', '--dry-run'], { ANOSYS_API_URL: url }, folder(file))).code, 0);
+      assert.equal(records.length, 0);
+      const sent = await cli(['map'], { ANOSYS_API_URL: url }, folder(file));
+      assert.equal(sent.code, 0, sent.stdout);
+      assert.equal(records.length, rows.structure.length);
+      records.length = 0;
+      const dir = folder({ ...file, sharing: 'masked' });
+      assert.equal((await cli(['map'], { ANOSYS_API_URL: url }, dir)).code, 0);
+      assert.doesNotMatch(JSON.stringify(records), /orders|checkout/);
+      const aliases = JSON.parse(fs.readFileSync(path.join(dir, 'anosys-aliases.json')));
+      for (const record of records) assert.ok(aliases[record.otel_name].id);
+    });
+  });
+
+  it('map explains a bad file, and unknown commands print the usage', async () => {
+    const bad = await cli(['map'], {}, folder({ version: 1 }));
+    assert.equal(bad.code, 1);
+    assert.match(bad.stdout, /^FIX +"app_id" is missing/m);
+    assert.equal((await cli(['map', 'nope.json'])).code, 1);
+    assert.equal((await cli([])).code, 2);
+    assert.equal((await cli(['doctor', '--bogus'])).code, 2);
+    assert.equal((await cli(['--help'])).code, 0);
+  });
+});

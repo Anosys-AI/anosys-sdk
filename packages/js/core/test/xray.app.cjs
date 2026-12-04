@@ -1,0 +1,99 @@
+// A small app for xray.test.mjs, run in its own process: xRay is set up once per process.
+// Prints one JSON line: what the app returned and every record the local ingestion server got.
+const http = require('node:http');
+
+const records = [];
+const uploads = [];
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => { body += d; }).on('end', () => {
+    if (req.method === 'POST') { uploads.push(req.headers); records.push(...[].concat(JSON.parse(body))); }
+    res.setHeader('connection', 'close');
+    res.end('ok');
+  });
+});
+
+const load = (name) => { try { return require(name); } catch { return null; } };
+const SESSION = '093a21d9-f8cc-4ad9-a7c2-36671127136d';
+
+const scenarios = {
+  async express({ xray, base }, name) {
+    const express = load(name);
+    if (!express) return 'skip';
+    const app = express();
+    app.use(xray.middleware());
+    const pay = xray.step('data.orders.load', async (id) => {
+      await fetch(`${base}/x?token=secret`);
+      await new Promise((done) => { http.get(`${base}/y?token=secret`, (r) => r.resume().on('end', done)); });
+      xray.decision('fn.orders.check', 'approved');
+      return { id };
+    });
+    const orders = express.Router();
+    orders.post('/:orderId/pay', async (req, res) => res.json(await pay(req.params.orderId)));
+    orders.get('/boom', () => { throw new TypeError('secret message'); });
+    const items = express.Router({ mergeParams: true });
+    items.get('/items/:item', (req, res) => { res.write('a'); setTimeout(() => res.end('b'), 10); });
+    orders.use('/:orderId/sub', items);
+    app.use('/orders', orders);
+    const tenant = express();
+    tenant.get('/thing/:id', (req, res) => res.end('thing'));
+    app.use('/t/:tenant', tenant);
+    app.use(/^\/r\/\d+/, express.Router().get('/x', (req, res) => res.end('x')));
+    app.use((error, req, res, next) => { res.status(500).end(error.name); });
+    const listening = await new Promise((done) => { const s = app.listen(0, () => done(s)); });
+    const answers = [];
+    for (const [method, url] of [['POST', '/orders/42secret/pay'], ['GET', '/orders/boom?q=secret'], ['GET', '/orders/77secret/sub/items/3'],
+      ['GET', '/t/acmesecret/thing/5'], ['GET', '/r/123/x'], ['GET', '/nope/secret']]) {
+      const res = await fetch(`http://127.0.0.1:${listening.address().port}${url}`, { method, headers: { baggage: `anosys.app_session=${SESSION}` } });
+      const text = await res.text();
+      answers.push([res.status, res.status === 404 ? '' : text]);
+    }
+    listening.close();
+    listening.closeAllConnections();
+    return answers;
+  },
+
+  async outside({ xray, base }) { // client calls with no request or step around them, uploads included
+    await fetch(`${base}/poll`);
+    xray.decision('fn.a.b', 'yes');
+    await xray.flush();
+    return null;
+  },
+
+  async exit({ xray }) { xray.decision('fn.a.b', 'yes'); return null; }, // nothing flushed by hand
+
+  async logger({ xray, base }) { // another AnoSys span under a span that nobody sends
+    const { trace } = require('@opentelemetry/api');
+    const { prepareAppRecord } = require('../src/index.js');
+    return trace.getTracer('someone-else').startActiveSpan('outer', (outer) => {
+      const parent = outer.spanContext().spanId;
+      xray.step('fn.a.inner', () => {})();
+      const record = prepareAppRecord({ otel_name: 'llm', otel_parent_span_id: `0x${parent}` }, 'full');
+      outer.end();
+      return record.otel_parent_span_id ?? null;
+    });
+  },
+};
+
+server.listen(0, '127.0.0.1', async () => {
+  const base = `http://127.0.0.1:${server.address().port}`;
+  if (process.env.NO_KEY) delete process.env.ANOSYS_API_URL; else process.env.ANOSYS_API_URL = `${base}/ingest`;
+  if (process.env.OWN_PROVIDER) {
+    const { NodeTracerProvider } = require('@opentelemetry/sdk-trace-node');
+    new NodeTracerProvider().register();
+  }
+  const { xray } = require('../src/index.js');
+  const options = { appId: 'app-1', service: 'shop', env: 'production', sharing: process.env.SHARING };
+  const on = [xray.init(options), xray.init(options)];
+  const [scenario, ...args] = process.argv.slice(2);
+  const result = await scenarios[scenario]({ xray, base }, ...args);
+  const print = () => console.log(JSON.stringify({ on, result, records, uploads }));
+  if (scenario === 'exit') {
+    server.unref();
+    process.on('exit', print);
+    return;
+  }
+  await xray.flush();
+  print();
+  process.exit(0);
+});

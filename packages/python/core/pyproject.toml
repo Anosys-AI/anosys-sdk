@@ -29,6 +29,23 @@ dependencies = [
     "cryptography>=3.4.0",
 ]
 
+[project.optional-dependencies]
+# App tracing (anosys_sdk_core.xray) and the standard instrumentors of common client libraries.
+# An instrumentor does nothing when its library is not installed.
+# Below 1.46: current FastAPI releases answer every request with an error on opentelemetry-api 1.46.
+xray = [
+    "opentelemetry-api>=1.22.0,<1.46",
+    "opentelemetry-sdk>=1.22.0,<1.46",
+    "opentelemetry-instrumentation-requests>=0.43b0,<0.67b0",
+    "opentelemetry-instrumentation-httpx>=0.43b0,<0.67b0",
+    "opentelemetry-instrumentation-urllib3>=0.43b0,<0.67b0",
+    "opentelemetry-instrumentation-threading>=0.43b0,<0.67b0",
+    "opentelemetry-instrumentation-sqlalchemy>=0.43b0,<0.67b0",
+    "opentelemetry-instrumentation-psycopg>=0.43b0,<0.67b0",
+    "opentelemetry-instrumentation-psycopg2>=0.43b0,<0.67b0",
+    "opentelemetry-instrumentation-redis>=0.43b0,<0.67b0",
+]
+
 [project.urls]
 Homepage = "https://anosys.ai"
 Documentation = "https://anosys.ai/docs/"

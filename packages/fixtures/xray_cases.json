@@ -1,0 +1,171 @@
+{
+  "routes": [
+    {"method": "GET", "template": "/", "expected": "api.root.get"},
+    {"method": "POST", "template": "/orders", "expected": "api.orders.post"},
+    {"method": "GET", "template": "/orders/{order_id}", "expected": "api.orders.get_order_id"},
+    {"method": "GET", "template": "/orders/:order_id", "expected": "api.orders.get_order_id"},
+    {"method": "POST", "template": "/orders/<int:order_id>/pay", "expected": "api.orders.post_order_id_pay"},
+    {"method": "GET", "template": "/files/{path:path}", "expected": "api.files.get_path"},
+    {"method": "GET", "template": "/users/:id(\\d+)", "expected": "api.users.get_id"},
+    {"method": "PATCH", "template": "/api/v1/Sales-Reps/{id}/", "expected": "api.api.patch_v1_sales_reps_id"},
+    {"method": "GET", "template": null, "expected": "api.unmatched.get"},
+    {"method": "get", "template": "/a//b", "expected": "api.a.get_b"}
+  ],
+  "masks": [
+    {"id": "agent.support.planner", "key": "app-1", "workflow": false, "expected": "agent.3f69bb205e"},
+    {"id": "api.orders.post_pay", "key": "secret key é", "workflow": false, "expected": "api.7017bea081"},
+    {"id": "checkout", "key": "app-1", "workflow": false, "expected": "fn.94710046d8"},
+    {"id": "wf.checkout", "key": "app-1", "workflow": true, "expected": "wf.604de32d29"}
+  ],
+  "outcomes": [
+    {"value": "approved", "expected": "approved"},
+    {"value": "not_found", "expected": "not_found"},
+    {"value": "RETRY_LATER", "expected": "RETRY_LATER"},
+    {"value": true, "expected": "true"},
+    {"value": false, "expected": "false"},
+    {"value": null, "expected": "none"},
+    {"value": "Maria Lopez", "expected": "other"},
+    {"value": "ok\n", "expected": "other"},
+    {"value": "a@b.co", "expected": "other"},
+    {"value": "id12345", "expected": "other"},
+    {"value": "step_2", "expected": "step_2"},
+    {"value": "", "expected": "other"},
+    {"value": 42, "expected": "other"},
+    {"value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "expected": "other"}
+  ],
+  "ids": [
+    {"value": "agent.support.planner", "expected": "agent.support.planner"},
+    {"value": "fn.hello world!", "expected": "fn.hello_world"},
+    {"value": "__x__", "expected": "x"},
+    {"value": "", "expected": "fn.unnamed"},
+    {"value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"value": "é", "expected": "fn.unnamed"}
+  ],
+  "bad_maps": [
+    {"why": "version", "file": {"version": 2, "app_id": "app-1", "service": "shop", "steps": [{"id": "ui.checkout.btn_pay", "type": "ui_action", "workflows": ["wf.checkout"]}, {"id": "api.orders.post_pay", "type": "endpoint", "workflows": ["wf.checkout", "wf.refund"], "signature": "(order_id: str)", "code_ref": "app/orders.py:12"}, {"id": "fn.orders.price", "workflows": ["wf.checkout"]}, {"id": "data.orders.load", "type": "db"}, {"id": "fn.jobs.a"}, {"id": "fn.jobs.b"}], "links": [{"from": "ui.checkout.btn_pay", "to": "api.orders.post_pay", "type": "invokes", "condition": "cart is not empty"}, {"from": "ui.checkout.btn_pay", "to": "api.orders.post_pay"}, {"from": "api.orders.post_pay", "to": "fn.orders.price"}, {"from": "api.orders.post_pay", "to": "data.orders.load", "type": "reads"}, {"from": "fn.orders.price", "to": "data.orders.load", "type": "reads"}, {"from": "fn.jobs.a", "to": "fn.jobs.b"}, {"from": "fn.jobs.b", "to": "fn.jobs.a", "type": "on_error"}]}, "problems": ["\"version\" must be 1"]},
+    {"why": "app_id", "file": {"version": 1, "app_id": "", "service": "shop", "steps": [{"id": "ui.checkout.btn_pay", "type": "ui_action", "workflows": ["wf.checkout"]}, {"id": "api.orders.post_pay", "type": "endpoint", "workflows": ["wf.checkout", "wf.refund"], "signature": "(order_id: str)", "code_ref": "app/orders.py:12"}, {"id": "fn.orders.price", "workflows": ["wf.checkout"]}, {"id": "data.orders.load", "type": "db"}, {"id": "fn.jobs.a"}, {"id": "fn.jobs.b"}], "links": [{"from": "ui.checkout.btn_pay", "to": "api.orders.post_pay", "type": "invokes", "condition": "cart is not empty"}, {"from": "ui.checkout.btn_pay", "to": "api.orders.post_pay"}, {"from": "api.orders.post_pay", "to": "fn.orders.price"}, {"from": "api.orders.post_pay", "to": "data.orders.load", "type": "reads"}, {"from": "fn.orders.price", "to": "data.orders.load", "type": "reads"}, {"from": "fn.jobs.a", "to": "fn.jobs.b"}, {"from": "fn.jobs.b", "to": "fn.jobs.a", "type": "on_error"}]}, "problems": ["\"app_id\" is missing or not valid"]},
+    {"why": "sharing", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "ui.checkout.btn_pay", "type": "ui_action", "workflows": ["wf.checkout"]}, {"id": "api.orders.post_pay", "type": "endpoint", "workflows": ["wf.checkout", "wf.refund"], "signature": "(order_id: str)", "code_ref": "app/orders.py:12"}, {"id": "fn.orders.price", "workflows": ["wf.checkout"]}, {"id": "data.orders.load", "type": "db"}, {"id": "fn.jobs.a"}, {"id": "fn.jobs.b"}], "links": [{"from": "ui.checkout.btn_pay", "to": "api.orders.post_pay", "type": "invokes", "condition": "cart is not empty"}, {"from": "ui.checkout.btn_pay", "to": "api.orders.post_pay"}, {"from": "api.orders.post_pay", "to": "fn.orders.price"}, {"from": "api.orders.post_pay", "to": "data.orders.load", "type": "reads"}, {"from": "fn.orders.price", "to": "data.orders.load", "type": "reads"}, {"from": "fn.jobs.a", "to": "fn.jobs.b"}, {"from": "fn.jobs.b", "to": "fn.jobs.a", "type": "on_error"}], "sharing": "all"}, "problems": ["\"sharing\" must be one of full, structure, masked"]},
+    {"why": "steps", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [], "links": [{"from": "ui.checkout.btn_pay", "to": "api.orders.post_pay", "type": "invokes", "condition": "cart is not empty"}, {"from": "ui.checkout.btn_pay", "to": "api.orders.post_pay"}, {"from": "api.orders.post_pay", "to": "fn.orders.price"}, {"from": "api.orders.post_pay", "to": "data.orders.load", "type": "reads"}, {"from": "fn.orders.price", "to": "data.orders.load", "type": "reads"}, {"from": "fn.jobs.a", "to": "fn.jobs.b"}, {"from": "fn.jobs.b", "to": "fn.jobs.a", "type": "on_error"}]}, "problems": ["\"steps\" must be a list with at least one step"]},
+    {"why": "step id", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "checkout"}], "links": []}, "problems": ["step 1: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext"]},
+    {"why": "step id", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "data.a b"}], "links": []}, "problems": ["step 1: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext"]},
+    {"why": "type", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a", "type": "thing"}], "links": []}, "problems": ["fn.a: unknown type"]},
+    {"why": "twice", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}, {"id": "fn.a"}], "links": []}, "problems": ["step 2: fn.a is listed twice"]},
+    {"why": "link", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}], "links": [{"from": "fn.a", "to": "fn.b"}]}, "problems": ["link 1: fn.b is not in steps"]},
+    {"why": "link type", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}, {"id": "fn.b"}], "links": [{"from": "fn.a", "to": "fn.b", "type": "x"}]}, "problems": ["link 1: unknown type"]},
+    {"why": "workflows", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a", "workflows": "w"}], "links": []}, "problems": ["fn.a: \"workflows\" must be a list of ids"]},
+    {"why": "not an object", "file": [], "problems": ["the file must hold one JSON object"]},
+    {"why": "several", "file": {"steps": [{"id": "x"}, 3], "links": [null]}, "problems": ["\"version\" must be 1", "\"app_id\" is missing or not valid", "step 1: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext", "step 2: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext", "link 1: ?, ? is not in steps"]}
+  ],
+  "map": {
+    "file": {
+      "version": 1,
+      "app_id": "app-1",
+      "service": "shop",
+      "steps": [
+        {
+          "id": "ui.checkout.btn_pay",
+          "type": "ui_action",
+          "workflows": [
+            "wf.checkout"
+          ]
+        },
+        {
+          "id": "api.orders.post_pay",
+          "type": "endpoint",
+          "workflows": [
+            "wf.checkout",
+            "wf.refund"
+          ],
+          "signature": "(order_id: str)",
+          "code_ref": "app/orders.py:12"
+        },
+        {
+          "id": "fn.orders.price",
+          "workflows": [
+            "wf.checkout"
+          ]
+        },
+        {
+          "id": "data.orders.load",
+          "type": "db"
+        },
+        {
+          "id": "fn.jobs.a"
+        },
+        {
+          "id": "fn.jobs.b"
+        }
+      ],
+      "links": [
+        {
+          "from": "ui.checkout.btn_pay",
+          "to": "api.orders.post_pay",
+          "type": "invokes",
+          "condition": "cart is not empty"
+        },
+        {
+          "from": "ui.checkout.btn_pay",
+          "to": "api.orders.post_pay"
+        },
+        {
+          "from": "api.orders.post_pay",
+          "to": "fn.orders.price"
+        },
+        {
+          "from": "api.orders.post_pay",
+          "to": "data.orders.load",
+          "type": "reads"
+        },
+        {
+          "from": "fn.orders.price",
+          "to": "data.orders.load",
+          "type": "reads"
+        },
+        {
+          "from": "fn.jobs.a",
+          "to": "fn.jobs.b"
+        },
+        {
+          "from": "fn.jobs.b",
+          "to": "fn.jobs.a",
+          "type": "on_error"
+        }
+      ]
+    },
+    "rows": {
+      "full": [
+        {"parent": null, "attributes": {"anosys.node_id": "ui.checkout.btn_pay", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.checkout"}},
+        {"parent": null, "attributes": {"anosys.node_id": "api.orders.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.refund", "anosys.signature": "(order_id: str)", "anosys.code_ref": "app/orders.py:12"}},
+        {"parent": 1, "attributes": {"anosys.node_id": "fn.orders.price", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 2, "attributes": {"anosys.node_id": "data.orders.load", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
+        {"parent": null, "attributes": {"anosys.node_id": "fn.jobs.a", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 4, "attributes": {"anosys.node_id": "fn.jobs.b", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 0, "attributes": {"anosys.node_id": "api.orders.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.condition": "cart is not empty"}},
+        {"parent": 1, "attributes": {"anosys.node_id": "data.orders.load", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
+        {"parent": 5, "attributes": {"anosys.node_id": "fn.jobs.a", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "on_error"}}
+      ],
+      "structure": [
+        {"parent": null, "attributes": {"anosys.node_id": "ui.checkout.btn_pay", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.checkout"}},
+        {"parent": null, "attributes": {"anosys.node_id": "api.orders.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.refund", "anosys.signature": "(order_id: str)"}},
+        {"parent": 1, "attributes": {"anosys.node_id": "fn.orders.price", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 2, "attributes": {"anosys.node_id": "data.orders.load", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
+        {"parent": null, "attributes": {"anosys.node_id": "fn.jobs.a", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 4, "attributes": {"anosys.node_id": "fn.jobs.b", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 0, "attributes": {"anosys.node_id": "api.orders.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.condition": "cart is not empty"}},
+        {"parent": 1, "attributes": {"anosys.node_id": "data.orders.load", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
+        {"parent": 5, "attributes": {"anosys.node_id": "fn.jobs.a", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "on_error"}}
+      ],
+      "masked": [
+        {"parent": null, "attributes": {"anosys.node_id": "ui.a32290412c", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.604de32d29"}},
+        {"parent": null, "attributes": {"anosys.node_id": "api.69c09b58c9", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.37fff8d175"}},
+        {"parent": 1, "attributes": {"anosys.node_id": "fn.196e40dee0", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 2, "attributes": {"anosys.node_id": "data.8ce9bdb672", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
+        {"parent": null, "attributes": {"anosys.node_id": "fn.998dbacbad", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 4, "attributes": {"anosys.node_id": "fn.f60c93bc34", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+        {"parent": 0, "attributes": {"anosys.node_id": "api.69c09b58c9", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes"}},
+        {"parent": 1, "attributes": {"anosys.node_id": "data.8ce9bdb672", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
+        {"parent": 5, "attributes": {"anosys.node_id": "fn.998dbacbad", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "on_error"}}
+      ]
+    }
+  }
+}

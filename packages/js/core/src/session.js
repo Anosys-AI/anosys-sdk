@@ -87,6 +87,13 @@ function withSession(sessionId, fn) {
   } catch (e) { return run(); }
 }
 
+/** Run `fn` outside any request: background work must not inherit the session of whoever woke it. */
+function withoutSession(fn) {
+  const api = otelApi();
+  const run = () => _store.run(undefined, fn);
+  return api ? api.context.with(api.ROOT_CONTEXT, run) : run();
+}
+
 /**
  * Express / Connect middleware: `app.use(anosysSessionMiddleware())`.
  * For other servers call `withSession(sessionFromHeaders(baggage, legacy), handler)`.
@@ -127,4 +134,5 @@ module.exports = {
   sessionFromHeaders,
   validSession,
   withSession,
+  withoutSession,
 };

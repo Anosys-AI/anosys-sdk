@@ -13,11 +13,31 @@
   "exports": {
     ".": "./src/index.js"
   },
+  "bin": {
+    "anosys-xray": "src/xray/cli.js"
+  },
   "files": [
     "src/"
   ],
   "engines": {
     "node": ">=18.0.0"
+  },
+  "peerDependencies": {
+    "@opentelemetry/api": "*",
+    "@opentelemetry/sdk-trace-node": "*"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    },
+    "@opentelemetry/sdk-trace-node": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@opentelemetry/instrumentation-http": "^0.223.0",
+    "@opentelemetry/instrumentation-undici": "^0.33.0",
+    "express": "^5.0.0"
   },
   "keywords": [
     "anosys",

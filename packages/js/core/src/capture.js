@@ -164,9 +164,32 @@ function addStructural(record, span) {
   return record;
 }
 
+/**
+ * Spans nobody sends (another tool's span around our work) -> their parent. A record whose
+ * parent is one of them joins the nearest span that is sent, so traces keep their shape.
+ */
+const unsent = new Map();
+
+/** Note a span that is not sent; its children will join `parentId`. */
+function skipSpan(spanId, parentId) {
+  unsent.set(`0x${spanId}`, parentId ? `0x${parentId}` : null);
+  if (unsent.size > CLAIM_LIMIT) unsent.delete(unsent.keys().next().value);
+}
+
+const isSkipped = (spanId) => unsent.has(`0x${spanId}`);
+
+function joinSentParent(record) {
+  let parent = record.otel_parent_span_id;
+  if (!unsent.has(parent)) return record;
+  for (let i = 0; i < 100 && unsent.has(parent); i++) parent = unsent.get(parent);
+  const { otel_parent_span_id: _, ...rest } = record;
+  return parent ? { ...rest, otel_parent_span_id: parent } : rest;
+}
+
 /** Apply `level` to one outgoing app record: null at off, content-free at metadata. */
 function finalizeAppRecord(record, level, extraAllowed = []) {
   if (level === OFF) return null;
+  record = joinSentParent(record);
   const structural = record[STRUCTURAL_COLUMN] ? null : structuralValue(record);
   if (structural) record = { ...record, [STRUCTURAL_COLUMN]: structural };
   let result;
@@ -266,6 +289,9 @@ function ownsSpan(span, native, owner) {
 }
 
 module.exports = {
+  CHECKPOINT_KEY,
+  skipSpan,
+  isSkipped,
   acceptsSpan,
   ownsSpan,
   USER_CONTEXT_COLUMN,

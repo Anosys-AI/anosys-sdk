@@ -204,6 +204,40 @@ def strip_content(record: Dict[str, Any], allowed: Iterable[str] = APP_METADATA_
     return result
 
 
+# Spans nobody sends (another tool's span around our work) -> their parent. A record whose
+# parent is one of them joins the nearest span that is sent, so traces keep their shape.
+_PARENT_COLUMN = "otel_parent_span_id"
+_unsent: "OrderedDict[str, Optional[str]]" = OrderedDict()
+_unsent_lock = threading.Lock()
+
+
+def skip_span(span_id: int, parent_id: Optional[int]) -> None:
+    """Note a span that is not sent; its children will join ``parent_id``."""
+    with _unsent_lock:
+        _unsent[f"0x{span_id:016x}"] = f"0x{parent_id:016x}" if parent_id else None
+        while len(_unsent) > _CLAIM_LIMIT:
+            _unsent.popitem(last=False)
+
+
+def is_skipped(span_id: int) -> bool:
+    return f"0x{span_id:016x}" in _unsent
+
+
+def _join_sent_parent(record: Dict[str, Any]) -> Dict[str, Any]:
+    parent = record.get(_PARENT_COLUMN)
+    if not _unsent or parent not in _unsent:
+        return record
+    with _unsent_lock:
+        for _ in range(100):
+            if parent not in _unsent:
+                break
+            parent = _unsent[parent]
+    record = {k: v for k, v in record.items() if k != _PARENT_COLUMN}
+    if parent:
+        record[_PARENT_COLUMN] = parent
+    return record
+
+
 def finalize_app_record(record: Dict[str, Any], level: str, extra_allowed: Iterable[str] = ()) -> Optional[Dict[str, Any]]:
     """
     Apply ``level`` to one outgoing application record (before encryption).
@@ -214,6 +248,7 @@ def finalize_app_record(record: Dict[str, Any], level: str, extra_allowed: Itera
     """
     if level == OFF:
         return None
+    record = _join_sent_parent(record)
     structural = None if record.get(STRUCTURAL_COLUMN) else structural_value(record)
     if structural:
         record = {**record, STRUCTURAL_COLUMN: structural}

@@ -1,0 +1,499 @@
+"""xRay: live tracing, the app map and the command line. Everything is sent to a local server."""
+
+import asyncio
+import http.server
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import threading
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("opentelemetry.sdk")
+
+from anosys_sdk_core import xray  # noqa: E402
+from anosys_sdk_core.xray import _app_map, _names  # noqa: E402
+
+CASES = json.loads((Path(__file__).resolve().parents[3] / "fixtures" / "xray_cases.json").read_text(encoding="utf-8"))
+SESSION = "093a21d9-f8cc-4ad9-a7c2-36671127136d"
+
+
+def attributes(record):
+    return json.loads(record["cvs18"])
+
+
+@pytest.fixture
+def server():
+    """A local ingestion server: ``records`` received, ``methods`` and ``headers`` of the requests."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def answer(self):
+            body = self.rfile.read(int(self.headers.get("content-length") or 0))
+            self.server.methods.append(self.command)
+            if self.command == "POST":
+                data = json.loads(body)
+                self.server.records.extend(data if isinstance(data, list) else [data])
+                self.server.headers.append(dict(self.headers))
+            self.send_response(200)
+            self.end_headers()
+
+        do_GET = do_POST = do_HEAD = answer
+
+        def log_message(self, *args):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    httpd.records, httpd.methods, httpd.headers = [], [], []
+    httpd.base = f"http://127.0.0.1:{httpd.server_port}"
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.fixture
+def run(server, tmp_path):
+    """Run an app in its own process (xRay is set up once per process): (exit code, output, error output)."""
+    def start(code, *args, **env):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("ANOSYS_")}
+        clean.update({"ANOSYS_RESOLVER_URL": "http://127.0.0.1:9/none", "ANOSYS_API_URL": server.base + "/ingest", "BASE": server.base,
+                      "ANOSYS_CONSENT_FILE": str(tmp_path / "consent.json"), **env})
+        command = ["-m", "anosys_sdk_core.xray"] if code is None else ["-c", textwrap.dedent(code)]
+        done = subprocess.run([sys.executable, *command, *args], env={k: v for k, v in clean.items() if v is not None},
+                              cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        return done.returncode, done.stdout, done.stderr
+    return start
+
+
+# ── same answers as the JS package ────────────────────────────────────────────
+
+def test_shared_names():
+    for c in CASES["routes"]:
+        assert _names.route_id(c["method"], c["template"]) == c["expected"]
+    for c in CASES["masks"]:
+        assert _names.mask(c["id"], c["key"], c["workflow"]) == c["expected"]
+    for c in CASES["outcomes"]:
+        assert _names.outcome_label(c["value"]) == c["expected"], c
+    for c in CASES["ids"]:
+        assert _names.clean_id(c["value"]) == c["expected"]
+
+
+@pytest.mark.parametrize("sharing", ["full", "structure", "masked"])
+def test_map_rows_carry_what_the_console_reads(sharing):
+    expected = CASES["map"]["rows"][sharing]
+    rows = _app_map.records(_app_map.validate({**CASES["map"]["file"], "sharing": sharing}), "run-1")
+    spans = [r["otel_span_id"] for r in rows]
+    assert len(set(spans)) == len(rows) == len(expected)
+    for i, (row, want) in enumerate(zip(rows, expected)):
+        got = attributes(row)
+        assert want["attributes"].items() <= got.items()
+        assert (spans.index(row["otel_parent_span_id"]) if row.get("otel_parent_span_id") else None) == want["parent"]
+        assert [got[f"anosys.{k}"] for k in ("mode", "app_id", "discovery_run_id", "discovery_seq")] == ["discovery", "app-1", "run-1", i + 1]
+        assert row["otel_span_id"] != row["otel_trace_id"]
+        assert ("anosys.code_ref" in got) == ("anosys.code_ref" in want["attributes"])
+    if sharing == "masked":
+        assert not any(word in json.dumps(rows) for word in ("orders", "checkout", "cart"))
+
+
+@pytest.mark.parametrize("case", CASES["bad_maps"], ids=lambda c: c["why"])
+def test_bad_maps(case):
+    with pytest.raises(_app_map.MapError) as e:
+        _app_map.validate(case["file"])
+    assert e.value.problems == case["problems"]
+
+
+def test_map_rows_grow_with_links_not_paths():
+    layers = [[f"fn.l{i}.s{j}" for j in range(5)] for i in range(8)]  # 5^8 paths
+    links = [{"from": a, "to": b} for up, down in zip(layers, layers[1:]) for a in up for b in down]
+    app = _app_map.validate({"version": 1, "app_id": "a", "steps": [{"id": s} for layer in layers for s in layer], "links": links})
+    assert len(_app_map.plan(app)) == 40 + len(links) - 35  # one per step, one per link no step's own row stands for
+
+
+# ── steps keep functions as they are ──────────────────────────────────────────
+
+@pytest.fixture
+def live(monkeypatch):
+    """xRay on in this process, with every span kept here instead of sent."""
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from anosys_sdk_core.xray import _runtime
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(_runtime, "_tracer", provider.get_tracer("anosys.xray"))
+    return exporter.get_finished_spans
+
+
+def test_step_sync_async_and_errors(live):
+    from opentelemetry import trace
+
+    @xray.step("fn.a.add", workflow="wf.x")
+    def add(a: int, b: int = 2) -> int:
+        """Adds."""
+        return a + b
+
+    error = ValueError("secret")
+
+    @xray.step("agent.a.fail")
+    async def fail():
+        await asyncio.sleep(0)
+        raise error
+
+    assert (add(1), add.__name__, add.__doc__) == (3, "add", "Adds.")
+    with pytest.raises(ValueError) as e:
+        asyncio.run(fail())
+    assert e.value is error
+    with pytest.raises(KeyError):
+        with xray.step("data.a.b"):
+            raise KeyError("secret")
+    assert not trace.get_current_span().get_span_context().is_valid
+    first, second, third = live()
+    assert first.attributes["anosys.workflow_id"] == "wf.x"
+    assert (second.attributes["error.type"], third.attributes["error.type"]) == ("ValueError", "KeyError")
+    assert not any("secret" in span.to_json() for span in live())
+
+
+def test_step_generators_stream_as_before(live):
+    from opentelemetry import trace
+
+    closed = []
+
+    @xray.step("agent.a.stream")
+    def numbers(n):
+        try:
+            for i in range(n):
+                got = yield i
+                if got:
+                    yield got
+            return "end"
+        finally:
+            closed.append(1)
+
+    @xray.step("agent.a.astream")
+    async def letters():
+        try:
+            yield "a"
+            xray.decision("fn.a.d", "yes")
+            yield "b"
+        finally:
+            closed.append(1)
+
+    async def read():
+        seen = []
+        async for letter in letters():
+            assert not trace.get_current_span().get_span_context().is_valid
+            seen.append(letter)
+        return seen
+
+    assert list(numbers(3)) == [0, 1, 2]
+    g = numbers(2)
+    assert (next(g), g.send("sent")) == (0, "sent")
+    g.close()
+    g = numbers(1)
+    next(g)
+    with pytest.raises(StopIteration) as stop:
+        next(g)
+    assert stop.value.value == "end"
+    assert asyncio.run(read()) == ["a", "b"]
+    assert len(closed) == 4
+    spans = {s.name: s for s in live()}
+    assert spans["fn.a.d"].parent.span_id == spans["agent.a.astream"].context.span_id
+
+
+def test_steps_run_in_parallel_without_mixing(live):
+    step = xray.step("agent.a.worker")
+
+    @step
+    async def worker(i):
+        await asyncio.sleep(0.001 * (5 - i))
+        xray.decision("fn.a.d", "yes")
+
+    async def main():
+        await asyncio.gather(*(worker(i) for i in range(5)))
+
+    asyncio.run(main())
+    parents = {s.context.span_id for s in live() if s.name == "agent.a.worker"}
+    assert {s.parent.span_id for s in live() if s.name == "fn.a.d"} == parents and len(parents) == 5
+
+
+def test_a_telemetry_failure_never_reaches_the_app(monkeypatch):
+    from anosys_sdk_core.xray import _runtime
+
+    class Broken:
+        def start_span(self, *args, **kwargs):
+            raise RuntimeError("broken")
+
+    monkeypatch.setattr(_runtime, "_tracer", Broken())
+    assert xray.step("fn.a.b")(lambda: 1)() == 1
+    with xray.step("fn.a.b"):
+        pass
+    xray.decision(object(), object())
+
+
+# ── apps ──────────────────────────────────────────────────────────────────────
+
+FASTAPI = """
+    import json, os, requests
+    from fastapi import APIRouter, FastAPI
+    from fastapi.responses import StreamingResponse
+    from fastapi.testclient import TestClient
+    from anosys_sdk_core import xray
+    app, orders, sub = FastAPI(), APIRouter(prefix="/orders"), FastAPI()
+
+    @orders.post("/{order_id}/pay")
+    def pay(order_id: str):
+        with xray.step("data.orders.load"):
+            requests.get(os.environ["BASE"] + "/x?token=secret")
+        xray.decision("fn.orders.check", "approved")
+        return {"id": order_id}
+
+    @app.get("/stream")
+    async def stream():
+        async def parts():
+            yield "a"
+            xray.decision("fn.stream.next", True)
+            yield "b"
+        return StreamingResponse(parts())
+
+    @sub.get("/thing/{i}")
+    def thing(i: str):
+        raise ValueError("secret")
+
+    app.include_router(orders)
+    app.mount("/sub", sub)
+    on = [xray.init(app, app_id="app-1", service="shop", env="production", sharing=os.environ.get("SHARING")) for _ in range(2)]
+    client = TestClient(app, raise_server_exceptions=False, headers={"baggage": "anosys.app_session=%s"})
+    answers = [client.post("/orders/42secret/pay?q=secret"), client.get("/stream"), client.get("/sub/thing/secret"), client.get("/nope/secret")]
+    print(json.dumps([on, [[a.status_code, a.text if a.is_success else ""] for a in answers]]))
+    try:
+        TestClient(app).get("/sub/thing/1")
+    except ValueError as e:
+        print("raised", e)
+    xray.flush()
+""" % SESSION
+ANSWERS = [[200, '{"id":"42secret"}'], [200, "ab"], [500, ""], [404, ""]]
+
+
+def works_with_fastapi():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from anosys_sdk_core.xray.__main__ import _fastapi_problem
+
+    if _fastapi_problem():
+        pytest.skip("the installed FastAPI and OpenTelemetry releases don't work together")
+
+
+def test_fastapi(run, server):
+    works_with_fastapi()
+    _, out, err = run(FASTAPI)
+    first, second = out.strip().splitlines()
+    assert json.loads(first) == [[True, True], ANSWERS], err
+    assert second == "raised secret"
+    records = [r for r in server.records if attributes(r).get("anosys.app_session") == SESSION]
+    requests = [r for r in records if r["otel_kind"] == "SERVER"]
+    assert [(r["otel_name"], r["otel_status_code"], attributes(r)["http.response.status_code"]) for r in requests] == [
+        ("api.orders.post_order_id_pay", "OK", 200), ("api.stream.get", "OK", 200),
+        ("api.sub.get_thing_i", "ERROR", 500), ("api.unmatched.get", "OK", 404)]
+    by_name = {r["otel_name"]: r for r in records}
+    assert by_name["data.orders.load"]["otel_parent_span_id"] == requests[0]["otel_span_id"]
+    assert by_name["fn.stream.next"]["otel_parent_span_id"] == requests[1]["otel_span_id"]
+    assert attributes(by_name["fn.orders.check"])["anosys.condition"] == "approved"
+    resource = json.loads(requests[0]["otel_resource"])
+    assert (resource["service.name"], resource["anosys.env"], resource["anosys.app_id"]) == ("shop", "prod", "app-1")
+    assert "secret" not in json.dumps(server.records)
+
+
+def test_masked_sharing_sends_aliases_only(run, server):
+    works_with_fastapi()
+    run(FASTAPI, SHARING="masked")
+    assert _names.mask("api.orders.post_order_id_pay", "app-1") in {r["otel_name"] for r in server.records}
+    assert not any(word in json.dumps(server.records) for word in ("orders", "thing", "secret"))
+
+
+@pytest.mark.parametrize("env, on, lines", [
+    ({"ANOSYS_ENABLED": "off"}, False, 0), ({"ANOSYS_API_URL": None}, False, 1),
+    ({"ANOSYS_DRY_RUN": "true", "ANOSYS_API_URL": None}, True, 0)], ids=["kill switch", "no key", "dry run"])
+def test_the_app_works_and_nothing_is_sent(run, server, env, on, lines):
+    works_with_fastapi()
+    _, out, err = run(FASTAPI, **env)
+    assert json.loads(out.splitlines()[0]) == [[on, on], ANSWERS], err
+    assert server.headers == []
+    assert sum("xRay" in line for line in err.splitlines()) == lines
+
+
+def test_flask(run, server):
+    pytest.importorskip("flask")
+    _, out, err = run("""
+        from flask import Flask, Response, stream_with_context
+        from anosys_sdk_core import xray
+        app = Flask("x")
+
+        @app.get("/ask/<int:i>")
+        def ask(i):
+            def parts():
+                yield "1"
+                xray.decision("fn.stream.next", "yes")
+                yield "2"
+            return Response(stream_with_context(parts()))
+
+        @app.get("/boom")
+        def boom():
+            raise ValueError("secret")
+
+        print(xray.init(app, app_id="a", service="s"), xray.init(app))
+        client = app.test_client()
+        headers = {"baggage": "anosys.app_session=%s"}
+        print(client.get("/ask/3?q=secret", headers=headers).data, client.get("/boom", headers=headers).status_code)
+    """ % SESSION)  # nothing flushed by hand: sent when the process ends
+    assert out.splitlines() == ["True True", "b'12' 500"], err
+    records = {r["otel_name"]: r for r in server.records}
+    assert set(records) == {"api.ask.get_i", "api.boom.get", "fn.stream.next"} and len(server.records) == 3
+    assert records["fn.stream.next"]["otel_parent_span_id"] == records["api.ask.get_i"]["otel_span_id"]
+    assert records["api.boom.get"]["otel_status_code"] == "ERROR"
+    assert all(attributes(r)["anosys.app_session"] == SESSION for r in server.records)
+    assert "secret" not in json.dumps(server.records)
+
+
+def test_django(run, server):
+    pytest.importorskip("django")
+    _, out, err = run("""
+        import sys, types
+        from django.conf import settings
+        from django.http import HttpResponse, StreamingHttpResponse
+        from django.urls import include, path
+        settings.configure(ROOT_URLCONF="urls", ALLOWED_HOSTS=["*"], SECRET_KEY="x", DATABASES={},
+                           MIDDLEWARE=["anosys_sdk_core.xray.django_middleware"])
+        import django; django.setup()
+        from anosys_sdk_core import xray
+
+        def show(request, pk):
+            xray.decision("fn.a.d", "yes")
+            return HttpResponse("ok")
+
+        async def slow(request):
+            return HttpResponse("slow")
+
+        def boom(request):
+            raise ValueError("secret")
+
+        urls = types.ModuleType("urls")
+        urls.urlpatterns = [path("shop/", include([path("items/<int:pk>/", show)])), path("slow", slow), path("boom", boom),
+                            path("stream", lambda request: StreamingHttpResponse(iter(["a", "b"])))]
+        sys.modules["urls"] = urls
+        print(xray.init(app_id="a", service="s"))
+        from django.test import Client
+        client = Client(raise_request_exception=False)
+        print([client.get(u).status_code for u in ("/shop/items/5/?q=secret", "/slow", "/boom", "/nope")], b"".join(client.get("/stream").streaming_content))
+        xray.flush()
+    """)
+    assert out.splitlines() == ["True", "[200, 200, 500, 404] b'ab'"], err
+    names = [r["otel_name"] for r in server.records if r["otel_kind"] == "SERVER"]
+    assert names == ["api.shop.get_items_pk", "api.slow.get", "api.boom.get", "api.unmatched.get", "api.stream.get"]
+    assert "secret" not in json.dumps(server.records)
+
+
+@pytest.mark.parametrize("library", ["requests", "httpx"])
+def test_uploads_are_not_traced(run, server, library):
+    pytest.importorskip(f"opentelemetry.instrumentation.{library}")
+    pytest.importorskip(library)
+    _, out, err = run(f"""
+        import os, {library}
+        from anosys_sdk_core import xray
+        xray.init(app_id="a", service="s")
+        {library}.get(os.environ["BASE"] + "/polling")
+        with xray.step("fn.a.b"):
+            {library}.get(os.environ["BASE"] + "/x?token=secret")
+        xray.flush()
+        xray.decision("fn.a.c", "yes")
+        xray.flush()
+    """)
+    assert [r["otel_name"] for r in server.records] == ["GET", "fn.a.b", "fn.a.c"], err
+    assert all("traceparent" not in {k.lower() for k in h} for h in server.headers)
+    assert "secret" not in json.dumps(server.records)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_existing_provider_and_unsent_spans(run, server, existing):
+    _, out, err = run("""
+        from opentelemetry import trace
+        from opentelemetry.sdk.trace import TracerProvider
+        from anosys_sdk_core import prepare_app_record, xray
+        if %r:
+            trace.set_tracer_provider(TracerProvider())
+        print(xray.init(app_id="a", service="s"))
+        with xray.step("fn.a.outer"):
+            outer = trace.get_current_span().get_span_context().span_id
+            with trace.get_tracer("another tool").start_as_current_span("not sent") as span:
+                with xray.step("fn.a.inner"):
+                    pass
+                parent = f"0x{span.get_span_context().span_id:016x}"
+                record = prepare_app_record({"otel_name": "llm", "otel_parent_span_id": parent}, "full")
+                print(record["otel_parent_span_id"] == f"0x{outer:016x}")
+        xray.flush()
+    """ % existing)
+    assert out.split() == ["True", "True"], err
+    records = {r["otel_name"]: r for r in server.records}
+    assert set(records) == {"fn.a.inner", "fn.a.outer"}
+    assert records["fn.a.inner"]["otel_parent_span_id"] == records["fn.a.outer"]["otel_span_id"]
+
+
+def test_dry_run_covers_the_provider_loggers(run, server):
+    pytest.importorskip("anosys_sdk_openai")
+    _, out, err = run("""
+        from anosys_sdk_openai import AnosysOpenAILogger
+        from anosys_sdk_core import anosys_logger, xray
+        print(xray.init(app_id="a", service="s"))
+        AnosysOpenAILogger()
+
+        @anosys_logger(source="x")
+        def work():
+            return 1
+        print(work())
+        xray.flush()
+    """, ANOSYS_DRY_RUN="true", ANOSYS_API_URL=None)
+    assert out.split() == ["True", "1"], err
+    assert server.methods == []
+
+
+# ── command line ──────────────────────────────────────────────────────────────
+
+def test_doctor(run, server):
+    code, out, _ = run(None, "doctor", ANOSYS_API_URL=None)
+    assert code == 1 and "FIX   ANOSYS_API_KEY is not set" in out
+    code, out, err = run(None, "doctor", "--json", ANOSYS_API_URL=None, ANOSYS_API_KEY="very-secret-key")
+    assert code == 1 and json.loads(out)["ok"] is False and "very-secret-key" not in out + err
+    _, out, _ = run(None, "doctor", ANOSYS_ENABLED="false", ANOSYS_DRY_RUN="1")
+    assert "FIX   ANOSYS_ENABLED" in out and "NOTE  ANOSYS_DRY_RUN" in out
+    works_with_fastapi()
+    assert server.methods == []
+    assert run(None, "doctor")[0] == 0
+    assert (server.methods, server.records) == (["HEAD"], [])
+    assert run(None, "doctor", "--send-test")[0] == 0
+    assert attributes(server.records[0])["anosys.env"] == "test"
+
+
+def test_map_command(run, server, tmp_path):
+    file, rows = CASES["map"]["file"], CASES["map"]["rows"]["structure"]
+    target = tmp_path / "anosys-map.json"
+    assert run(None, "map")[0] == 1
+    target.write_text(json.dumps(file))
+    assert run(None, "map", "--dry-run")[0] == 0
+    assert server.methods == []
+    code, out, _ = run(None, "map")
+    assert code == 0 and len(server.records) == len(rows) and f"Sent {len(rows)} rows" in out
+
+    server.records.clear()
+    target.write_text(json.dumps({**file, "sharing": "masked"}))
+    assert run(None, "map")[0] == 0
+    aliases = json.loads((tmp_path / "anosys-aliases.json").read_text())
+    assert all(aliases[r["otel_name"]]["id"] for r in server.records)
+    assert "orders" not in json.dumps(server.records)
+
+    target.write_text(json.dumps({"version": 1}))
+    code, out, _ = run(None, "map")
+    assert code == 1 and 'FIX   "app_id" is missing' in out

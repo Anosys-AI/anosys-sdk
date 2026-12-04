@@ -1,0 +1,227 @@
+'use strict';
+
+/** What xRay sends, and how — JS port of Python `xray/_export.py`. */
+
+const {
+  CHECKPOINT_KEY, STRUCTURAL_COLUMN, currentAppLevel, isSkipped, ownsSpan, prepareAppRecord, skipSpan, structuralValue,
+} = require('../capture.js');
+const { createLogger, resolveApiKey } = require('../config.js');
+const { withoutSession } = require('../session.js');
+const { SPAN_KINDS, STATUS_CODES, scopeName } = require('../spans.js');
+const { optional, otelApi } = require('../suppress.js');
+const { sendRecords } = require('../transport.js');
+const { buildRecord } = require('./names.js');
+
+const log = createLogger('xray');
+const TRACER_NAME = 'anosys.xray';
+const QUEUE_SIZE = 2048;
+const BATCH_SIZE = 512;
+const TIMEOUT = 4; // seconds for one request to AnoSys
+const EXIT_SECONDS = 3; // at most this long to send what is queued when the process ends
+const SERVER = 1; // OpenTelemetry SpanKind
+const CLIENT = 2;
+const CONSUMER = 4;
+
+// Client libraries whose standard instrumentation is turned on when it is installed
+const CLIENT_INSTRUMENTATIONS = [
+  'http', 'undici', 'pg', 'mysql', 'mysql2', 'mongodb', 'mongoose', 'redis', 'redis-4', 'ioredis', 'memcached',
+  'knex', 'tedious', 'cassandra-driver', 'aws-sdk', 'kafkajs', 'amqplib', 'grpc',
+];
+const CONTRIB = '@opentelemetry/instrumentation-';
+
+// The only attributes of other libraries' spans that are sent: never URLs, queries, SQL, keys or headers
+const SAFE_ATTRIBUTES = new Set([
+  'http.method', 'http.request.method', 'http.status_code', 'http.response.status_code', 'http.route',
+  'server.address', 'server.port', 'net.peer.name', 'net.peer.port', 'network.protocol.version',
+  'db.system', 'db.system.name', 'db.name', 'db.namespace', 'db.operation', 'db.operation.name',
+  'db.sql.table', 'db.collection.name', 'db.mongodb.collection', 'messaging.system', 'messaging.operation',
+  'messaging.destination.name', 'rpc.system', 'rpc.service', 'rpc.method', 'rpc.grpc.status_code', 'error.type',
+]);
+// Of those, the ones that name things of the app: left out in masked sharing
+const NAMING_ATTRIBUTES = new Set([
+  'http.route', 'db.name', 'db.namespace', 'db.sql.table', 'db.collection.name', 'db.mongodb.collection',
+  'messaging.destination.name', 'rpc.service', 'rpc.method',
+]);
+const SAFE_RESOURCE = /^(service\.|telemetry\.sdk\.|deployment\.environment)/;
+
+// Spans of AI libraries: the provider loggers send them
+const AI_SCOPE = /openai|anthropic|claude|traceai|openinference|gen_?ai|langchain|llama/i;
+const AI_KEYS = ['gen_ai.system', 'gen_ai.provider.name', 'gen_ai.operation.name', 'llm.system', 'fi.span.kind', 'openinference.span.kind'];
+
+const attributesOf = (span) => span?.attributes ?? {};
+const parentOf = (span) => span?.parentSpanContext?.spanId ?? span?.parentSpanId ?? null;
+const ms = ([seconds, nanos]) => seconds * 1e3 + nanos / 1e6;
+const isAi = (span) => AI_SCOPE.test(scopeName(span)) || AI_KEYS.some((k) => attributesOf(span)[k]);
+
+/** Whether xRay (or a provider logger) sends this span: its children may name it as their parent. */
+function isSent(span) {
+  const scope = scopeName(span);
+  if (scope === TRACER_NAME || attributesOf(span)[CHECKPOINT_KEY] || isAi(span)) return true;
+  // the app's own spans for another tool, and noise such as one span per middleware
+  if (!CLIENT_INSTRUMENTATIONS.some((name) => scope === CONTRIB + name)) return false;
+  // a client call outside any request or step is background polling, not work to show
+  return Boolean(parentOf(span)) || span.kind === SERVER || span.kind === CONSUMER;
+}
+
+function libraryName(span, attributes, masked) {
+  if (span.kind === SERVER) { // the span's own name can hold a real path
+    const verb = attributes['http.request.method'] || attributes['http.method'] || 'request';
+    return `${verb} ${attributes['http.route'] || ''}`.trim();
+  }
+  const name = String(span.name || '').split('?', 1)[0];
+  return masked ? (name.match(/[A-Za-z]+/)?.[0] ?? 'call') : name; // "SELECT shop" -> "SELECT"
+}
+
+function hostOf(url) {
+  try { return new URL(String(url)).hostname; } catch { return ''; }
+}
+
+/** Sends steps, requests and client calls in batches. */
+class XrayExporter {
+  constructor(resource) {
+    this._resource = resource;
+    this._masked = String(resource['anosys.sharing_mode'] || '').toLowerCase() === 'masked';
+    this._waiting = [];
+    this._url = null;
+    this._retryAt = 0;
+    this._wait = 30000;
+    this._deadline = null;
+    this._sending = Promise.resolve();
+  }
+
+  export(spans, done) {
+    // outside any request: nothing of the one that woke this timer leaks into records
+    this._sending = this._sending.then(() => withoutSession(() => this._export(spans))).catch((e) => log.debug(`Export failed (${e?.name})`));
+    this._sending.then(() => done?.({ code: 0 }));
+  }
+
+  async _export(spans) {
+    const { level } = currentAppLevel();
+    for (const span of spans) {
+      try { // one odd span must not lose the batch
+        const record = this._record(span, level);
+        if (record) this._waiting.push(record);
+      } catch (e) { log.debug(`Skipped a span (${e?.name})`); }
+    }
+    this._waiting = this._waiting.slice(-QUEUE_SIZE);
+    const now = Date.now();
+    if (!this._waiting.length || now < this._retryAt || (this._deadline && now >= this._deadline)) return;
+    const timeout = this._deadline ? Math.min(TIMEOUT, Math.max(0.5, (this._deadline - now) / 1000)) : TIMEOUT;
+    this._url = this._url || await resolveApiKey(null, timeout * 1000);
+    const records = this._waiting;
+    this._waiting = [];
+    let result = { retryable: records, pause: null };
+    if (this._url) result = await sendRecords(this._url, records, { timeout, deadline: this._deadline });
+    this._waiting = result.retryable;
+    if (result.retryable.length || result.pause) { // ingestion is down, or refuses the key: ask less and less often
+      this._retryAt = Date.now() + this._wait;
+      this._wait = Math.min(this._wait * 2, 3600000);
+    } else {
+      this._wait = 30000;
+    }
+  }
+
+  _record(span, level) {
+    const own = scopeName(span) === TRACER_NAME;
+    const { traceId, spanId } = span.spanContext();
+    let attributes = { ...attributesOf(span) };
+    let name = span.name;
+    if (!own && !attributes[CHECKPOINT_KEY]) {
+      if (isAi(span) || !isSent(span) || isSkipped(spanId)) return null;
+      const url = attributes['url.full'] || attributes['http.url'];
+      attributes = Object.fromEntries(Object.entries(attributes).filter(([k]) => (
+        (SAFE_ATTRIBUTES.has(k) || k.startsWith('anosys.')) && !(this._masked && NAMING_ATTRIBUTES.has(k)))));
+      if (url && span.kind === CLIENT && !attributes['server.address']) attributes['server.address'] = hostOf(url);
+      name = libraryName(span, attributes, this._masked);
+    } else if (!ownsSpan(span, own, this)) {
+      return null;
+    }
+    const resource = {
+      ...Object.fromEntries(Object.entries(span.resource?.attributes ?? {}).filter(([k]) => SAFE_RESOURCE.test(k))),
+      ...this._resource,
+    };
+    const record = buildRecord({
+      name, traceId, spanId, parentId: parentOf(span), start: ms(span.startTime), end: ms(span.endTime), attributes, resource,
+      status: STATUS_CODES[span.status?.code ?? 0], kind: SPAN_KINDS[span.kind] ?? 'INTERNAL',
+    });
+    const structural = structuralValue({ attributes, otel_resource: resource });
+    if (structural) record[STRUCTURAL_COLUMN] = structural;
+    return prepareAppRecord(record, level);
+  }
+
+  /** The process is ending: one last, short attempt. */
+  closing() { this._deadline = Date.now() + EXIT_SECONDS * 1000; }
+  reopen() { this._deadline = null; }
+  forceFlush() { return this._sending; }
+  shutdown() { return this._sending; }
+}
+
+/** Batches spans in a bounded queue and adds the app's identity to spans that lack it. */
+class XrayProcessor {
+  constructor(exporter, identity, BatchSpanProcessor) {
+    this._xray = exporter;
+    this._identity = identity;
+    this._batch = new BatchSpanProcessor(exporter, {
+      maxQueueSize: QUEUE_SIZE, scheduledDelayMillis: 2000, maxExportBatchSize: BATCH_SIZE,
+    });
+  }
+
+  onStart(span, parentContext) {
+    try { this._start(span, parentContext); } catch { /* never break span creation */ }
+    this._batch.onStart(span, parentContext);
+  }
+
+  _start(span, parentContext) {
+    const { spanId } = span.spanContext();
+    if (!isSent(span)) { skipSpan(spanId, parentOf(span)); return; }
+    const own = scopeName(span) === TRACER_NAME;
+    if (own) {
+      ownsSpan(span, true, this._xray); // claimed now, so no provider logger sends it as an AI call
+      const outer = otelApi().trace.getSpan(parentContext);
+      if (span.kind === SERVER && outer?.kind === SERVER) {
+        // the app's server instrumentation already has a span for this request: ours stands for both
+        skipSpan(outer.spanContext().spanId, parentOf(outer));
+      }
+    }
+    if (own || isAi(span) || attributesOf(span)[CHECKPOINT_KEY]) {
+      const known = span.resource?.attributes ?? {};
+      for (const [key, value] of Object.entries(this._identity)) {
+        if ((!known[key] || String(known[key]).startsWith('unknown_service')) && !attributesOf(span)[key]) span.setAttribute(key, value);
+      }
+    }
+  }
+
+  onEnding() {}
+  onEnd(span) { try { this._batch.onEnd(span); } catch { /* never break the app */ } }
+  forceFlush() { return this._batch.forceFlush(); }
+  shutdown() { return this._batch.shutdown(); }
+}
+
+/** The standard client instrumentations that are installed, turned on: [name, instrumentation or null if it fails]. */
+function loadInstrumentations() {
+  const found = [];
+  for (const name of CLIENT_INSTRUMENTATIONS) {
+    try {
+      const exported = optional(CONTRIB + name);
+      const Instrumentation = exported && Object.entries(exported).find(([key, value]) => (
+        /Instrumentation$/.test(key) && typeof value === 'function'))?.[1];
+      if (!Instrumentation) continue;
+      found.push([name, new Instrumentation(name === 'http' ? { disableIncomingRequestInstrumentation: true } : {})]);
+    } catch (e) { // made for another OpenTelemetry release
+      log.debug(`Left ${name} off (${e?.name})`);
+      found.push([name, null]);
+    }
+  }
+  return found;
+}
+
+/** Turn client instrumentations on, unless the app runs its own. */
+function enableInstrumentations(provider) {
+  const http = require('node:http');
+  if (http.request.__wrapped || http.get.__wrapped) return; // a second patch would record every call twice
+  for (const [, instrumentation] of loadInstrumentations()) instrumentation?.setTracerProvider(provider);
+  // built-in modules are patched when they are next required
+  try { require('node:http'); require('node:https'); require('node:module').syncBuiltinESMExports(); } catch { /* not patched */ }
+}
+
+module.exports = { CONTRIB, TRACER_NAME, XrayExporter, XrayProcessor, enableInstrumentations, loadInstrumentations };

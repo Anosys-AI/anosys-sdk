@@ -11,6 +11,9 @@ from typing import Optional
 import requests
 from dotenv import dotenv_values
 
+from anosys_sdk_core.transport import DRY_RUN_URL, is_dry_run
+from anosys_sdk_core.util.suppress import suppressed
+
 # Load only safe API configuration variables from .env (never overwrite os.environ
 # and never load untrusted variables such as ANOSYS_CONSENT_FILE or hook endpoints).
 _SAFE_DOTENV_KEYS = ("ANOSYS_API_KEY", "ANOSYS_API_URL", "ANOSYS_RESOLVER_URL")
@@ -65,10 +68,11 @@ def fetch_api_key_info(api_key: str, timeout: float = 10, user_agent: Optional[s
     headers = {"Accept": "application/json"}
     if user_agent:
         headers["User-Agent"] = user_agent
-    response = requests.post(resolver_url, json={"apikey": api_key, "type": "anosys"},
-                             headers={**headers, "Content-Type": "application/json"}, timeout=timeout)
-    if response.status_code in (404, 405):
-        response = requests.get(resolver_url, params={"apikey": api_key}, headers=headers, timeout=timeout)
+    with suppressed():
+        response = requests.post(resolver_url, json={"apikey": api_key, "type": "anosys"},
+                                 headers={**headers, "Content-Type": "application/json"}, timeout=timeout)
+        if response.status_code in (404, 405):
+            response = requests.get(resolver_url, params={"apikey": api_key}, headers=headers, timeout=timeout)
     if not 200 <= response.status_code < 300:
         # raise_for_status() would put the request URL (with ?apikey=) in the message
         raise requests.exceptions.HTTPError(f"HTTP {response.status_code}")
@@ -120,6 +124,9 @@ def resolve_api_key(api_key: Optional[str] = None, timeout: int = 10) -> str:
         api_key: AnoSys API key (defaults to ANOSYS_API_KEY env var)
         timeout: Request timeout in seconds
     """
+    if is_dry_run():
+        return DRY_RUN_URL  # never contacted: the transport drops every upload
+
     explicit = os.getenv("ANOSYS_API_URL", "").strip()
     if explicit:
         return explicit  # a self-hosted or test endpoint set on purpose

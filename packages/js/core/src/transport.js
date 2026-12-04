@@ -11,7 +11,9 @@
 
 const fs = require('node:fs');
 
+const { isDryRun } = require('./config.js');
 const { writePrivateFile } = require('./privacy.js');
+const { suppressed } = require('./suppress.js');
 
 const DEFAULT_MAX_BATCH_BYTES = 10000000;
 // Ingestion rejects requests with more records than this (INGESTION_MAX_RECORDS)
@@ -86,10 +88,10 @@ function fitRecord(record, limit = null) {
  * application SDKs, which send one span or call per request.
  */
 async function postRecord(url, record, { timeout = 5, headers = {}, post = defaultPost } = {}) {
-  if (!url) return null; // no ingestion endpoint (missing or unresolvable API key)
+  if (!url || isDryRun()) return null; // no ingestion endpoint (missing or unresolvable API key), or a dry run
   const fitted = fitRecord(record);
   if (fitted === null) return null;
-  return post(url, fitted, headers, timeout);
+  return suppressed(() => post(url, fitted, headers, timeout));
 }
 
 /** Split records into request bodies under the byte limit. */
@@ -139,6 +141,7 @@ async function defaultPost(url, body, headers, timeout) {
 async function sendRecords(url, records, { headers = {}, timeout = 15, limit = null, post = defaultPost, deadline = null } = {}) {
   // `deadline` (a Date.now() value) bounds the total time; after a timeout or connection
   // error the remaining chunks are not attempted (they would wait out the same timeout).
+  if (isDryRun()) return { sent: records.length, retryable: [], pause: null };
   let sent = 0;
   const retryable = [];
   let pause = null;
@@ -153,7 +156,7 @@ async function sendRecords(url, records, { headers = {}, timeout = 15, limit = n
     if (unreachable || (remaining !== null && remaining < 0.5)) { retryable.push(...originals); continue; }
     let status;
     try {
-      ({ status } = await post(url, chunk, headers, remaining === null ? timeout : Math.min(timeout, remaining)));
+      ({ status } = await suppressed(() => post(url, chunk, headers, remaining === null ? timeout : Math.min(timeout, remaining))));
     } catch (e) {
       log.warn(`Ingestion unreachable (${e.name || 'Error'}); ${chunk.length} record(s) kept for retry`);
       retryable.push(...originals);
@@ -286,6 +289,7 @@ async function acquireQueueLock(queuePath, waitMs = 2000) {
  * run that cannot get it sends only its new records. Resolves to the count accepted.
  */
 async function deliver(url, records, queue, pauseMarker, options = {}) {
+  if (isDryRun()) return 0; // nothing is sent, and records already waiting for a retry stay queued
   if (isPaused(pauseMarker)) return 0;
   const { budget = hookTimeBudget(), metadataFields = null, cwd = null, ...rest } = options;
   const opts = { ...rest, deadline: Date.now() + budget * 1000 };

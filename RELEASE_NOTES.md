@@ -9,6 +9,12 @@
 
 # Release notes
 
+## Unreleased
+
+- **xRay: see how your app works with a few lines of code** (`anosys-sdk-core`, Python and JavaScript). `xray.init` traces requests, `xray.step` and `xray.decision` mark the steps that matter, and a command checks the setup and sends the app map. See the [Python](packages/python/core/README.md) and [JavaScript](packages/js/core/README.md) guides.
+- **`ANOSYS_DRY_RUN=true`** lets test suites run with every integration on while nothing is sent.
+- **Uploads to Anosys are no longer traced** by the app's own HTTP instrumentation.
+
 ## OpenAI integrations 1.2.0 — November 2026
 
 `anosys-sdk-openai` and `anosys-sdk-openai-agents` 1.2.0, Python and JavaScript:

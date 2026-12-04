@@ -76,6 +76,46 @@ Structural ids (`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, `anosys
 `anosys.mode`, `anosys.env`, `service.version` and the App Graph labels) are also sent in `cvs197` as compact JSON, so they
 are kept at the `metadata` collection level, where attribute blobs are dropped.
 
+## See how your app works (xRay)
+
+```bash
+pip install 'anosys-sdk-core[xray]'
+```
+
+```python
+from anosys_sdk_core import xray
+
+xray.init(app, app_id="...", service="shop")   # FastAPI, Starlette or Flask, after the app is created
+# Django: xray.init(app_id="...", service="shop") in settings.py, and
+#         "anosys_sdk_core.xray.django_middleware" first in MIDDLEWARE
+
+@xray.step("agent.support.planner")            # any function; or: with xray.step("data.orders.load"):
+def plan(question): ...
+
+xray.decision("fn.refund.check", "approved")
+```
+
+Every request becomes one trace, named after its route, with your steps, AI calls, HTTP calls and
+queries inside it. If your app sets up OpenTelemetry itself, call `init` after that. Short scripts
+can call `xray.flush()` to send what is waiting.
+
+Check the setup, then send the app map once (`anosys-map.json` in your repository lists the app's steps and how they connect; your app never reads it):
+
+```bash
+python -m anosys_sdk_core.xray doctor                 # what works and what to fix; --send-test also sends one record
+python -m anosys_sdk_core.xray map --dry-run          # check the file
+python -m anosys_sdk_core.xray map                    # check it and send it
+```
+
+Good to know:
+
+- `init` never raises. With no `ANOSYS_API_KEY`, or with `ANOSYS_ENABLED=false`, nothing is traced and your app runs as before.
+- Set `ANOSYS_DRY_RUN=true` in test suites: everything starts as usual, with or without a key, and nothing is sent.
+- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
+- AI calls are recorded by the integration for your AI library, at its own collection level.
+- The standard OpenTelemetry instrumentation of HTTP clients adds a `traceparent` header, and `baggage` with the web session id, to outgoing requests.
+- With masked sharing, step and route names are replaced by codes before anything is sent. Set `ANOSYS_MASK_KEY` to a secret of your own, the same for the app and the `map` command; without it the app id is the key.
+
 ## API Reference
 
 - `anosys_logger(source=None)` - Decorator to log function calls

@@ -1,0 +1,135 @@
+"""Ids, labels and records shared by live tracing and the app map."""
+
+import hashlib
+import hmac
+import json
+import re
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Dict, Optional
+
+from anosys_sdk_core.models import BASE_KEY_MAPPING
+from anosys_sdk_core.util.batching import reassign
+
+# Layer of a step (the prefix of its id) and the type a step has when none is given
+LAYER_TYPES = {
+    "ui": "ui_action", "api": "endpoint", "fn": "function",
+    "agent": "agent", "data": "db", "ext": "external_api",
+}
+NODE_TYPES = frozenset({
+    "ui_action", "endpoint", "function", "workflow_cluster", "agent", "llm_call", "tool_call", "decision",
+    "parallel_fork", "parallel_join", "retry_wrapper", "external_api", "db", "cache", "queue", "storage", "terminal",
+})
+EDGE_TYPES = frozenset({
+    "invokes", "awaits", "spawns_parallel", "joins", "reads", "writes", "retries", "falls_back_to", "on_error",
+    "conditional", "delegates", "selects_tool", "navigates",
+})
+# Client libraries whose standard instrumentor is turned on when it is installed
+CLIENT_INSTRUMENTORS = frozenset({
+    "requests", "httpx", "httpx2", "urllib", "urllib3", "aiohttp-client", "grpc_client", "threading",
+    "sqlalchemy", "psycopg", "psycopg2", "asyncpg", "aiopg", "pymysql", "mysql", "mysqlclient", "sqlite3",
+    "redis", "pymongo", "pymemcache", "cassandra", "elasticsearch", "celery", "kafka", "confluent_kafka",
+    "pika", "aio-pika", "boto", "botocore", "boto3",
+})
+
+MAX_ID = 128
+SOURCE = "xRay_Python_Telemetry"
+
+_LABEL = re.compile(r"^(?:[a-z][a-z0-9_-]{0,31}|[A-Z][A-Z0-9_]{0,31})\Z")
+
+
+def clean_id(value: Any) -> str:
+    """``value`` as a step or workflow id: letters, digits and ``_ . : -`` only."""
+    return re.sub(r"[^A-Za-z0-9_.:-]+", "_", str(value)).strip("_")[:MAX_ID] or "fn.unnamed"
+
+
+def layer_of(node_id: str) -> str:
+    prefix = node_id.split(".", 1)[0]
+    return prefix if prefix in LAYER_TYPES else "fn"
+
+
+def mask(real_id: str, key: str, workflow: bool = False) -> str:
+    """The alias sent for ``real_id`` in masked sharing: ``agent.1f0c2a9b7d``. Same in every AnoSys SDK."""
+    digest = hmac.new(key.encode("utf-8"), real_id.encode("utf-8"), hashlib.sha256).hexdigest()[:10]
+    return f"{'wf' if workflow else layer_of(real_id)}.{digest}"
+
+
+def step_attributes(node_id: str, type: Any = None, edge: Any = None, workflow: Any = None) -> Dict[str, Any]:
+    """The attributes that place a step in the app graph. Unknown types fall back to the layer's."""
+    layer = layer_of(node_id)
+    attributes = {
+        "anosys.node_id": node_id,
+        "anosys.layer": layer,
+        "anosys.node_type": type if isinstance(type, str) and type in NODE_TYPES else LAYER_TYPES[layer],
+        "anosys.edge_type": edge if isinstance(edge, str) and edge in EDGE_TYPES else "invokes",
+    }
+    if workflow:
+        attributes["anosys.workflow_id"] = clean_id(workflow)
+    return attributes
+
+
+def outcome_label(value: Any) -> str:
+    """A decision's outcome as a short code-level label; anything that could be data is "other"."""
+    if isinstance(value, Enum):
+        value = value.value if isinstance(value.value, str) else value.name
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str) and _LABEL.match(value) and sum(c.isdigit() for c in value) <= 3:
+        return value
+    return "other"
+
+
+def _segment(part: str) -> str:
+    """One part of a route template: ``{order_id:int}``, ``<int:order_id>`` and ``:order_id(\\d+)`` are ``order_id``."""
+    part = re.sub(r":(\w+)\([^)]*\)", r"\1", part)
+    part = re.sub(r"\{([^}:]+)[^}]*\}", r"\1", part)
+    part = re.sub(r"<(?:[^>:]*:)?([^>]+)>", r"\1", part)
+    return re.sub(r"[^a-z0-9]+", "_", part.lower()).strip("_")
+
+
+def route_id(method: Any, template: Optional[str]) -> str:
+    """``POST /orders/{order_id}/items`` -> ``api.orders.post_order_id_items``."""
+    verb = _segment(str(method or "get")) or "get"
+    if template is None:
+        return f"api.unmatched.{verb}"
+    parts = [p for p in (_segment(s) for s in str(template).split("/")) if p]
+    return "_".join([f"api.{parts[0] if parts else 'root'}.{verb}", *parts[1:]])[:MAX_ID]
+
+
+def iso(ns: int) -> str:
+    return datetime.fromtimestamp(ns / 1e9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def build_record(
+    name: str, trace_id: int, span_id: int, parent_id: Optional[int], start_ns: int, end_ns: int,
+    attributes: Dict[str, Any], resource: Dict[str, Any], status: str = "OK", kind: str = "INTERNAL",
+) -> Dict[str, Any]:
+    """One span as an AnoSys record (the same columns every AnoSys exporter writes)."""
+    data = {
+        "otel_record_type": "AnoSys Trace",
+        "otel_observed_timestamp": iso(end_ns),
+        "name": name[:MAX_ID],
+        "trace_id": f"0x{trace_id:032x}",
+        "span_id": f"0x{span_id:016x}",
+        "parent_id": f"0x{parent_id:016x}" if parent_id else None,
+        "start_time": iso(start_ns),
+        "end_time": iso(end_ns),
+        "cvn1": start_ns // 1_000_000,
+        "cvn2": end_ns // 1_000_000,
+        "otel_duration_ms": (end_ns - start_ns) / 1e6,
+        "kind": kind,
+        "status_code": status,
+        "server.address": attributes.get("server.address") or attributes.get("net.peer.name"),
+        "error.type": attributes.get("error.type"),
+        "service.name": resource.get("service.name") or "unknown_service",
+        "attributes": json.dumps(attributes, default=str),
+        "otel_resource": json.dumps(resource, default=str),
+        "from_source": SOURCE,
+    }
+    data = {k: v for k, v in data.items() if v is not None}
+    mapping = {k: BASE_KEY_MAPPING[k] for k in data if k in BASE_KEY_MAPPING}
+    data["custom_mapping"] = "{}"  # replaced by the mapping itself in reassign
+    mapping["custom_mapping"] = BASE_KEY_MAPPING["custom_mapping"]
+    return reassign(data, mapping)

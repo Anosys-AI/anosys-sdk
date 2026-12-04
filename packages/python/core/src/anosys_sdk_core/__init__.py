@@ -97,6 +97,8 @@ from anosys_sdk_core.mcp_installer import (
     validate_mcp_url,
 )
 
+from anosys_sdk_core import xray
+
 from importlib.metadata import version, PackageNotFoundError
 
 try:
@@ -108,6 +110,8 @@ except PackageNotFoundError:
 setup_decorator = setup_api
 
 __all__ = [
+    # App tracing (init, step, decision)
+    "xray",
     # Config
     "get_api_url",
     "get_env_bool",
