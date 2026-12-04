@@ -13,7 +13,7 @@
  * ANOSYS_ENABLED=false, everything here does nothing. Only ids, types, statuses and timings are
  * recorded: never arguments, return values, messages, bodies, headers or query strings.
  *
- * Command line: `npx anosys-xray doctor` and `npx anosys-xray map [file]`.
+ * Command line: `npx --no-install anosys-xray doctor` and `npx anosys-xray map [file]`.
  */
 
 const { anosysSessionMiddleware } = require('../session.js');

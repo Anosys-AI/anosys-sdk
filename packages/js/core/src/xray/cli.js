@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-/** `npx anosys-xray doctor` and `npx anosys-xray map [file]` — JS port of Python `xray/__main__.py`. */
+/** `npx --no-install anosys-xray doctor` and `npx anosys-xray map [file]` — JS port of Python `xray/__main__.py`. */
 
 const fs = require('node:fs');
 const path = require('node:path');

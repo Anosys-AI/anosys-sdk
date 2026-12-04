@@ -71,9 +71,9 @@ a serverless handler.
 Check the setup, then send the app map once (`anosys-map.json` in your repository lists the app's steps and how they connect; your app never reads it):
 
 ```bash
-npx anosys-xray doctor                 # what works and what to fix; --send-test also sends one record
-npx anosys-xray map --dry-run          # check the file
-npx anosys-xray map                    # check it and send it
+npx --no-install anosys-xray doctor                 # what works and what to fix; --send-test also sends one record
+npx --no-install anosys-xray map --dry-run          # check the file
+npx --no-install anosys-xray map                    # check it and send it
 ```
 
 Good to know:
