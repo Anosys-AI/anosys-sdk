@@ -10,6 +10,12 @@ xRay: see how an app works, with a few lines in its code.
 
     xray.decision("fn.refund.check", "approved")
 
+    try: ...
+    except TimeoutError as e:
+        xray.caught(e)                                # an error the step hid behind a fallback
+
+    for page in xray.loop(pages): ...                 # counts turns; or xray.measure(size=len(rows))
+
 ``init`` never raises and never changes what the app does. Without an API key, or with
 ``ANOSYS_ENABLED=false``, everything here does nothing. Only ids, types, statuses and timings
 are recorded: never arguments, return values, messages, bodies, headers or query strings.
@@ -21,6 +27,7 @@ from typing import Any
 
 from anosys_sdk_core.xray._http import django_middleware
 from anosys_sdk_core.xray._runtime import flush, start as _start, tell as _tell
+from anosys_sdk_core.xray._notes import caught, loop, measure
 from anosys_sdk_core.xray._steps import decision, step
 
 
@@ -49,4 +56,4 @@ def init(app: Any = None, app_id: Any = None, service: Any = None, env: Any = No
         return False
 
 
-__all__ = ["init", "step", "decision", "flush", "django_middleware"]
+__all__ = ["init", "step", "decision", "caught", "measure", "loop", "flush", "django_middleware"]

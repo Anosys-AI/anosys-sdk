@@ -68,6 +68,16 @@ def step_attributes(node_id: str, type: Any = None, edge: Any = None, workflow: 
     return attributes
 
 
+_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}\Z")
+
+
+def clean_type(error: Any) -> Optional[str]:
+    """The class name of an error (or of an error class), or None; never its message."""
+    kind = error if isinstance(error, type) else type(error) if isinstance(error, BaseException) else None
+    name = getattr(kind, "__name__", None)
+    return name if isinstance(name, str) and _TYPE.match(name) else None
+
+
 def outcome_label(value: Any) -> str:
     """A decision's outcome as a short code-level label; anything that could be data is "other"."""
     if isinstance(value, Enum):

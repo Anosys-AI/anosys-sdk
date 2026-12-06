@@ -63,9 +63,16 @@ function resourceOf({ appId, service, env: name, sharing = 'structure', level = 
     'anosys.mode': 'live',
     'anosys.instrumentation_level': level,
     'anosys.sharing_mode': sharing,
+    'anosys.fault_test': faultTest() ? 'true' : null,
   };
   return Object.fromEntries(Object.entries(values).filter(([, v]) => v).map(([k, v]) => [k, String(v).slice(0, 128)]));
 }
+
+/** ANOSYS_FAULT_TEST=1: failures in this run are forced on purpose; kept out of error rates and latency. */
+const faultTest = () => ['1', 'true', 'yes', 'on'].includes(env('ANOSYS_FAULT_TEST').toLowerCase());
+
+/** The worker thread that runs a step (0: the main thread). */
+const lane = () => ({ 'thread.id': require('node:worker_threads').threadId });
 
 function start(options) {
   if (switchedOff()) { tell('xRay is switched off', 'info'); return false; }
@@ -127,6 +134,7 @@ function openScope(name, attributes, server = false) {
   if (!state.tracer || appSwitch()) return null;
   try {
     const api = otelApi();
+    attributes = { ...attributes, ...lane() };
     if (state.maskKey !== null) {
       name = shown(name);
       attributes = { ...attributes, 'anosys.node_id': name };
@@ -152,4 +160,4 @@ function endScope(scope, { error = null, failed = false, attributes = {} } = {})
   } catch { /* telemetry only */ }
 }
 
-module.exports = { INSTALL, INSTALL_CLIENTS, endScope, flush, maskKeyFor, openScope, serviceVersion, shown, start, state, switchedOff, tell };
+module.exports = { INSTALL, INSTALL_CLIENTS, endScope, faultTest, flush, maskKeyFor, openScope, resourceOf, serviceVersion, shown, start, state, switchedOff, tell };

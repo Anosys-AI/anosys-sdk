@@ -248,6 +248,61 @@ def test_steps_run_in_parallel_without_mixing(live):
     assert {s.parent.span_id for s in live() if s.name == "fn.a.d"} == parents and len(parents) == 5
 
 
+def test_caught_errors_sizes_and_loops(live):
+    @xray.step("fn.a.fetch")
+    def fetch(rows):
+        try:
+            raise TimeoutError("secret")
+        except TimeoutError as e:
+            xray.caught(e)
+        xray.caught(KeyError)
+        xray.measure(size=len(rows), iterations=2)
+        return [r for r in xray.loop(rows)] + [r for r in xray.loop(iter(rows))]
+
+    assert fetch([1, 2, 3]) == [1, 2, 3, 1, 2, 3]
+    with xray.step("fn.a.plain"):
+        xray.caught("not an error")
+        xray.measure(size=-1, iterations=True)
+    span, plain = live()
+    a = span.attributes
+    assert (a["anosys.swallowed_count"], a["anosys.swallowed_type"]) == (2, "KeyError")
+    assert (a["anosys.size"], a["anosys.iterations"]) == (3, 2 + 3 + 3)
+    assert span.status.status_code.name == "OK" and "error.type" not in a
+    assert plain.attributes["anosys.swallowed_count"] == 1 and "anosys.swallowed_type" not in plain.attributes
+    assert "anosys.size" not in plain.attributes and "anosys.iterations" not in plain.attributes
+    assert not any("secret" in s.to_json() for s in live())
+
+
+def test_caught_measure_and_loop_do_nothing_when_off():
+    xray.caught(ValueError())
+    xray.measure(size=1)
+    assert list(xray.loop([1, 2])) == [1, 2]
+
+
+def test_steps_say_which_thread_and_task_ran_them(live):
+    import threading
+
+    with xray.step("fn.a.sync"):
+        pass
+
+    async def main():
+        with xray.step("fn.a.async"):
+            pass
+
+    asyncio.run(main())
+    sync, run_async = live()
+    assert sync.attributes["thread.id"] == threading.get_native_id() and "anosys.task" not in sync.attributes
+    assert run_async.attributes["anosys.task"].startswith("Task-")
+
+
+@pytest.mark.parametrize("value, on", [("1", True), ("true", True), ("", False), ("0", False)])
+def test_fault_test_runs_are_labelled(monkeypatch, value, on):
+    from anosys_sdk_core.xray import _runtime
+
+    monkeypatch.setenv("ANOSYS_FAULT_TEST", value)
+    assert ("anosys.fault_test" in _runtime._resource("app-1", "shop", "prod", "structure", "minimal")) is on
+
+
 def test_a_telemetry_failure_never_reaches_the_app(monkeypatch):
     from anosys_sdk_core.xray import _runtime
 

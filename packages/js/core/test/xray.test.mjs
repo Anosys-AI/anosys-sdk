@@ -163,6 +163,43 @@ describe('xray.step keeps functions as they are', () => {
     assert.ok(inside.every(Boolean));
     assert.equal(inside[0], inside[1]);
   });
+
+  it('caught errors, sizes, loops and the thread', { skip: !OTEL }, () => {
+    const { trace } = require('@opentelemetry/api');
+    let span;
+    const fetch = xray.step('fn.a.fetch', (rows) => {
+      span = trace.getActiveSpan();
+      try { throw new TypeError('secret'); } catch (e) { xray.caught(e); }
+      xray.caught(RangeError);
+      xray.caught('not an error');
+      xray.measure({ size: rows.length, iterations: 2 });
+      xray.measure({ size: -1, iterations: true });
+      return [...xray.loop(rows), ...xray.loop(new Set(rows).values())];
+    });
+    assert.deepEqual(fetch([1, 2, 3]), [1, 2, 3, 1, 2, 3]);
+    const a = span.attributes;
+    assert.deepEqual([a['anosys.swallowed_count'], a['anosys.swallowed_type']], [3, 'RangeError']);
+    assert.deepEqual([a['anosys.size'], a['anosys.iterations'], a['thread.id']], [3, 8, 0]);
+    assert.equal(span.status.code, 1);
+    assert.doesNotMatch(JSON.stringify(a), /secret/);
+  });
+
+  it('caught, measure and loop do nothing outside a step', () => {
+    xray.caught(new Error('x'));
+    xray.measure({ size: 1 });
+    assert.deepEqual([...xray.loop([1, 2])], [1, 2]);
+  });
+});
+
+describe('xray fault tests', () => {
+  it('labels runs with ANOSYS_FAULT_TEST', async () => {
+    const { resourceOf } = await import('../src/xray/runtime.js');
+    for (const [value, on] of [['1', true], ['true', true], ['', false], ['0', false]]) {
+      process.env.ANOSYS_FAULT_TEST = value;
+      assert.equal('anosys.fault_test' in resourceOf({ appId: 'a' }), on, value);
+    }
+    delete process.env.ANOSYS_FAULT_TEST;
+  });
 });
 
 describe('xray in an app', { skip: !OTEL }, () => {
