@@ -4,6 +4,7 @@ import asyncio
 import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -307,7 +308,19 @@ def test_fastapi(run, server):
     assert attributes(by_name["fn.orders.check"])["anosys.condition"] == "approved"
     resource = json.loads(requests[0]["otel_resource"])
     assert (resource["service.name"], resource["anosys.env"], resource["anosys.app_id"]) == ("shop", "prod", "app-1")
+    # one random id for the process, on every record
+    assert re.fullmatch(r"[0-9a-f]{32}", resource["service.instance.id"])
+    assert {json.loads(r["otel_resource"])["service.instance.id"] for r in records} == {resource["service.instance.id"]}
     assert "secret" not in json.dumps(server.records)
+
+
+def test_instance_id_is_new_after_a_fork(monkeypatch):
+    from anosys_sdk_core.xray import _export
+
+    first = _export.instance_id()
+    assert _export.instance_id() == first
+    monkeypatch.setattr(_export.os, "getpid", lambda: -1)
+    assert _export.instance_id() != first
 
 
 def test_masked_sharing_sends_aliases_only(run, server):

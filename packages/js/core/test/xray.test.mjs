@@ -174,6 +174,9 @@ describe('xray in an app', { skip: !OTEL }, () => {
         ['service.name', 'anosys.env', 'anosys.app_id', 'anosys.mode'].map((k) => resource[k]),
         ['shop', 'prod', 'app-1', 'live'],
       );
+      // one random id for the process, on every record
+      assert.match(resource['service.instance.id'], /^[0-9a-f]{32}$/);
+      assert.deepEqual([...new Set(records.map((r) => JSON.parse(r.otel_resource)['service.instance.id']))], [resource['service.instance.id']]);
       assert.doesNotMatch(JSON.stringify(records), /secret/);
     });
   }

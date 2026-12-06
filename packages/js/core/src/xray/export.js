@@ -14,6 +14,9 @@ const { optional, otelApi } = require('../suppress.js');
 const { sendRecords } = require('../transport.js');
 const { buildRecord } = require('./names.js');
 
+// A random id for this process, so traffic from several processes or hosts counts apart
+const INSTANCE_ID = require('node:crypto').randomUUID().replace(/-/g, '');
+
 const log = createLogger('xray');
 const TRACER_NAME = 'anosys.xray';
 const QUEUE_SIZE = 2048;
@@ -161,6 +164,7 @@ class XrayExporter {
       ...Object.fromEntries(Object.entries(span.resource?.attributes ?? {}).filter(([k]) => SAFE_RESOURCE.test(k))),
       ...this._resource,
     };
+    resource['service.instance.id'] = INSTANCE_ID; // the same in every AnoSys SDK: 32 hex, one per process
     const record = buildRecord({
       name, traceId, spanId, parentId: parentOf(span), start: ms(span.startTime), end: ms(span.endTime), attributes, resource,
       status: STATUS_CODES[span.status?.code ?? 0], kind: SPAN_KINDS[span.kind] ?? 'INTERNAL',

@@ -17,6 +17,7 @@ Publish `anosys-sdk-core` 2.3.0 first: the packages below need its new functions
 - **`ANOSYS_DRY_RUN=true`** lets test suites run with every integration on while nothing is sent.
 - **`ANOSYS_ENABLED=false`** switches xRay and the AI integrations off, also while the app runs.
 - **Uploads to Anosys are no longer traced** by the app's own HTTP instrumentation.
+- **xRay tells processes apart.** Every record carries `service.instance.id`, a random id per process (new after a fork), so traffic from several workers or hosts can be counted separately.
 
 | Package | Python | JavaScript |
 | --- | --- | --- |

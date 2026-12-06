@@ -5,7 +5,8 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from opentelemetry import propagate, trace
@@ -49,6 +50,17 @@ NAMING_ATTRIBUTES = frozenset({
     "messaging.destination.name", "rpc.service", "rpc.method",
 })
 SAFE_RESOURCE = ("service.", "telemetry.sdk.", "deployment.environment")
+
+_instance: Tuple[int, str] = (0, "")
+
+
+def instance_id() -> str:
+    """A random id for this process, new after a fork, so a pre-forking server's workers count apart."""
+    global _instance
+    pid = os.getpid()
+    if _instance[0] != pid:
+        _instance = (pid, uuid.uuid4().hex)
+    return _instance[1]
 
 _SERVER_SCOPE = re.compile(
     re.escape(CONTRIB) + r"(asgi|wsgi|fastapi|starlette|flask|django|falcon|pyramid|tornado|aiohttp_server)\b")
@@ -171,6 +183,8 @@ class XrayExporter(SpanExporter):
             return None
         resource = {k: v for k, v in dict(span.resource.attributes).items() if k.startswith(SAFE_RESOURCE)}
         resource.update(self._resource)
+        # ours even when the provider has one: a provider made before a fork gives every worker the same id
+        resource["service.instance.id"] = instance_id()
         record = build_record(
             name, span.context.trace_id, span.context.span_id, span.parent.span_id if span.parent else None,
             span.start_time, span.end_time, attributes, resource, span.status.status_code.name, span.kind.name,
