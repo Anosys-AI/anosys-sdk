@@ -285,6 +285,12 @@ describe('anosys-xray command', () => {
     try { await fn(`http://127.0.0.1:${server.address().port}/ingest`, records, methods); } finally { server.close(); server.closeAllConnections(); }
   }
 
+  it('reads .env lines on Node versions without util.parseEnv', async () => {
+    const { parseEnvLines } = await import('../src/xray/cli.js');
+    assert.deepEqual(parseEnvLines('ANOSYS_API_KEY=abc # note\r\nexport ANOSYS_API_URL="http://x"\n# skip\nB = \'q r\'\nbad line\n'),
+      { ANOSYS_API_KEY: 'abc', ANOSYS_API_URL: 'http://x', B: 'q r' });
+  });
+
   it('commands read the .env file', { skip: !OTEL }, async () => {
     const dir = folder();
     fs.writeFileSync(path.join(dir, '.env'), 'ANOSYS_API_KEY=from-file\nOTHER=1\n');

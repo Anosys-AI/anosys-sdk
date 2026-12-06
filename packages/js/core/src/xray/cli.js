@@ -191,10 +191,24 @@ const ENV_FILE_KEYS = ['ANOSYS_API_KEY', 'ANOSYS_API_URL', 'ANOSYS_RESOLVER_URL'
 /** The app's own key and address from `.env` in this folder, for what the environment doesn't set. */
 function readEnvFile() {
   try {
-    for (const [name, value] of Object.entries(parseEnv(fs.readFileSync('.env', 'utf8')))) {
+    const text = fs.readFileSync('.env', 'utf8');
+    for (const [name, value] of Object.entries(parseEnv ? parseEnv(text) : parseEnvLines(text))) {
       if (ENV_FILE_KEYS.includes(name) && value && process.env[name] === undefined) process.env[name] = value;
     }
-  } catch { /* no file, or a Node version without parseEnv */ }
+  } catch { /* no file */ }
+}
+
+/** `NAME=value` lines, for Node versions before util.parseEnv (18, early 20). */
+function parseEnvLines(text) {
+  const out = {};
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    const raw = m[2].trim();
+    const quoted = /^(['"])(.*)\1$/.exec(raw);
+    out[m[1]] = quoted ? quoted[2] : raw.replace(/\s+#.*$/, '');
+  }
+  return out;
 }
 
 async function main(argv) {
@@ -211,7 +225,7 @@ async function main(argv) {
   return command.run(parsed.values, parsed.positionals);
 }
 
-module.exports = { main };
+module.exports = { parseEnvLines, main };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => {
