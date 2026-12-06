@@ -323,6 +323,12 @@ def test_instance_id_is_new_after_a_fork(monkeypatch):
     assert _export.instance_id() != first
 
 
+def test_instance_id_is_kept_at_every_level():
+    from anosys_sdk_core.capture import structural_value
+
+    assert json.loads(structural_value({"otel_resource": {"service.instance.id": "ab12"}})) == {"service.instance.id": "ab12"}
+
+
 def test_masked_sharing_sends_aliases_only(run, server):
     works_with_fastapi()
     run(FASTAPI, SHARING="masked")

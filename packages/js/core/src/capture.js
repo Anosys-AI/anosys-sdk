@@ -58,6 +58,7 @@ const STRUCTURAL_KEYS = [
   'anosys.mode',
   'anosys.env',
   'service.version',
+  'service.instance.id',
 ];
 const STRUCTURAL_MAX = 128;
 

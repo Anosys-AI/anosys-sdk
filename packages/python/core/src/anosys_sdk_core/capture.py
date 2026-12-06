@@ -90,6 +90,7 @@ STRUCTURAL_KEYS = (
     "anosys.mode",
     "anosys.env",
     "service.version",
+    "service.instance.id",
 )
 _STRUCTURAL_MAX = 128
 
