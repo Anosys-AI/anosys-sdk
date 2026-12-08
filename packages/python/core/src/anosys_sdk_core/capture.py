@@ -32,9 +32,11 @@ attribute blobs, dynamically mapped attributes) is dropped. Allowlist, never
 a denylist: a new attribute stays out until it is listed here.
 """
 
+import hashlib
 import json
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
 from typing import Any, Dict, Iterable, Optional, Tuple, Union
@@ -91,8 +93,51 @@ STRUCTURAL_KEYS = (
     "anosys.env",
     "service.version",
     "service.instance.id",
+    # xRay 2.4: counts and class names only
+    "anosys.swallowed_count",
+    "anosys.swallowed_type",
+    "anosys.size",
+    "anosys.iterations",
+    "anosys.fault_test",
+    "anosys.security_role",
+    "anosys.budget_ms",
+    "anosys.complexity",
+    # the app map and decisions: the map already applies the sharing mode, and these are
+    # checked against it again below (signature, match_keys, code_ref)
+    "anosys.condition",
+    "anosys.signature",
+    "anosys.code_ref",
+    "anosys.match_keys",
+    "anosys.outcome",
+    # status and task: a number and short names, never content
+    "http.response.status_code",
+    "http.status_code",
+    "gen_ai.prompt.name",
+    "gen_ai.request.parameters.text.format.name",
+    "gen_ai.request.parameters.response_format.json_schema.name",
 )
+# Also in the structural column, from content_fingerprint: anosys.prompt_hash,
+# anosys.system_hash and anosys.input_chars (hashes and a length, never the text).
 _STRUCTURAL_MAX = 128
+# Map fields the app map cuts to a longer length itself; every other key is cut to 128.
+_STRUCTURAL_LONG = {"anosys.condition": 200, "anosys.signature": 300, "anosys.code_ref": 300, "anosys.match_keys": 512}
+# Map fields that depend on the sharing mode of the record: sent only when it allows them.
+_SHARING_GATED = {
+    "anosys.signature": ("full", "structure"),
+    "anosys.match_keys": ("full", "structure"),
+    "anosys.code_ref": ("full",),
+}
+# Values that must be a short code-level name (OpenAI requires ^[a-zA-Z0-9_-]{1,64}$ for
+# schema names) or an HTTP status; anything else could be data and is left out.
+_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,64}\Z")
+_STATUS = re.compile(r"^[0-9]{3}\Z")
+_STRUCTURAL_RULES = {
+    "gen_ai.prompt.name": lambda v: bool(_NAME.match(v)),
+    "gen_ai.request.parameters.text.format.name": lambda v: bool(_NAME.match(v)),
+    "gen_ai.request.parameters.response_format.json_schema.name": lambda v: bool(_NAME.match(v)),
+    "http.response.status_code": lambda v: bool(_STATUS.match(v)) and 100 <= int(v) <= 599,
+    "http.status_code": lambda v: bool(_STATUS.match(v)) and 100 <= int(v) <= 599,
+}
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -108,15 +153,32 @@ def _as_dict(value: Any) -> Dict[str, Any]:
 
 
 def _lookup(attrs: Dict[str, Any], key: str) -> Any:
-    """``key`` as a flat dotted key, or as a nested path (integrations nest dotted keys)."""
+    """
+    ``key`` as a flat dotted key, or as a nested path (integrations nest dotted keys), where
+    any part of the path may also be a flat key or a JSON object kept as a string.
+    """
     if key in attrs:
         return attrs[key]
-    node: Any = attrs
-    for part in key.split("."):
-        if not isinstance(node, dict) or part not in node:
-            return None
-        node = node[part]
-    return node
+    parts = key.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        head = ".".join(parts[:i])
+        if head in attrs:
+            child = _as_dict(attrs[head])
+            found = _lookup(child, ".".join(parts[i:])) if child else None
+            if found is not None:
+                return found
+    return None
+
+
+def _scalar(value: Any) -> Optional[str]:
+    """A string, number or boolean as the text stored in the structural column."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, (str, int, float)):
+        return str(value).strip() or None
+    return None
 
 
 def structural_value(record: Dict[str, Any]) -> Optional[str]:
@@ -129,12 +191,18 @@ def structural_value(record: Dict[str, Any]) -> Optional[str]:
         _as_dict(record.get("cvs18") if "cvs18" in record else record.get("attributes")),
         _as_dict(record.get("otel_resource")),
     ]
+    modes = [_lookup(attrs, "anosys.sharing_mode") for attrs in sources]
+    sharing = next((mode.lower() for mode in modes if isinstance(mode, str)), None)
     found: Dict[str, str] = {}
     for key in STRUCTURAL_KEYS:
+        if key in _SHARING_GATED and sharing not in _SHARING_GATED[key]:
+            continue
         for attrs in sources:
-            value = _lookup(attrs, key)
-            if isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip():
-                found[key] = str(value).strip()[:_STRUCTURAL_MAX]
+            value = _scalar(_lookup(attrs, key))
+            if value is not None:
+                rule = _STRUCTURAL_RULES.get(key)
+                if rule is None or rule(value):
+                    found[key] = value[: _STRUCTURAL_LONG.get(key, _STRUCTURAL_MAX)]
                 break
     if "anosys.app_session" not in found:
         try:
@@ -145,7 +213,84 @@ def structural_value(record: Dict[str, Any]) -> Optional[str]:
             sid = None
         if sid:
             found["anosys.app_session"] = sid
-    return json.dumps(found, separators=(",", ":"), sort_keys=True) if found else None
+    return _structural_json(found) if found else None
+
+
+def _structural_json(found: Dict[str, Any]) -> str:
+    return json.dumps(found, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+
+
+# Content columns (after key mapping) a fingerprint is taken of: the prompt (messages first,
+# then the flat text) and the system instructions. Only on model calls (a model column is
+# set): elsewhere llm_input holds function arguments, short values whose hash could be guessed.
+_MODEL_COLUMNS = ("gen_ai_request_model", "gen_ai_response_model", "llm_model")
+_PROMPT_COLUMNS = ("gen_ai_input_messages", "llm_input")
+_SYSTEM_COLUMNS = ("gen_ai_system_instructions",)
+
+
+def _integral(value: Any) -> Any:
+    """Whole floats as ints, so a value prints the same in Python and JavaScript (1.0 -> 1)."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {k: _integral(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_integral(v) for v in value]
+    return value
+
+
+def _canonical(value: Any) -> Optional[str]:
+    """Content as one canonical string: JSON with sorted keys and no spaces, or the text itself."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text[:1] in ("{", "["):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                return text or None
+        else:
+            return text or None
+    if value is None or value == [] or value == {}:
+        return None
+    return json.dumps(_integral(value), separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def content_fingerprint(record: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    One-way fingerprints of a model call's prompt, for every level including ``metadata``:
+    ``anosys.prompt_hash`` (SHA-256 of the canonical prompt, first 32 hex), ``anosys.input_chars``
+    (its length in characters) and ``anosys.system_hash`` (the same for the system
+    instructions). They tell a repeated prompt from a new one and show prompt size; the text
+    itself is never sent with them. Same values in every AnoSys SDK.
+    """
+    out: Dict[str, Any] = {}
+    if not any(isinstance(record.get(k), str) and record[k].strip() for k in _MODEL_COLUMNS):
+        return out
+    prompt = next((c for c in (_canonical(record.get(k)) for k in _PROMPT_COLUMNS) if c), None)
+    if prompt:
+        out["anosys.prompt_hash"] = _digest(prompt)
+        out["anosys.input_chars"] = str(len(prompt))
+    system = next((c for c in (_canonical(record.get(k)) for k in _SYSTEM_COLUMNS) if c), None)
+    if system:
+        out["anosys.system_hash"] = _digest(system)
+    return out
+
+
+def _with_fingerprint(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The record with its prompt fingerprints added to the structural column."""
+    try:
+        fingerprint = content_fingerprint(record)
+    except Exception:  # an odd value must not cost the record
+        return record
+    if not fingerprint:
+        return record
+    current = _as_dict(record.get(STRUCTURAL_COLUMN))
+    return {**record, STRUCTURAL_COLUMN: _structural_json({**current, **fingerprint})}
+
 
 _EXPLICIT = Union[None, bool, str]
 
@@ -254,6 +399,7 @@ def finalize_app_record(record: Dict[str, Any], level: str, extra_allowed: Itera
     structural = None if record.get(STRUCTURAL_COLUMN) else structural_value(record)
     if structural:
         record = {**record, STRUCTURAL_COLUMN: structural}
+    record = _with_fingerprint(record)  # before the text is dropped at metadata
     if level == METADATA:
         allowed = APP_METADATA_STRING_COLUMNS | frozenset(extra_allowed)
         result = strip_content(record, allowed)

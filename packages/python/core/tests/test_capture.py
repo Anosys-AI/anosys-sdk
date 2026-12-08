@@ -51,8 +51,42 @@ def test_metadata_keeps_only_numbers_flags_and_allowlisted_strings():
         "otel_trace_id": "t1", "otel_name": "chat", "gen_ai_request_model": "gpt-5",
         "gen_ai_usage_input_tokens": 12, "otel_duration_ms": 3.5, "cvb2": False,
         "cvs200": "openAI_Python_Telemetry", "cvs198": "metadata;app",
+        # fingerprints of the prompt: sha256('[{"content":"hi","role":"user"}]')[:32] and its length
+        "cvs197": '{"anosys.input_chars":"32","anosys.prompt_hash":"4e79873118cd9be7a1f0308b9cd77295"}',
     }
     assert "secret" not in json.dumps(out) and "dynamic" not in json.dumps(out)
+
+
+def test_prompt_fingerprints_are_hashes_of_model_calls_only():
+    from anosys_sdk_core.capture import content_fingerprint
+    call = {"gen_ai_request_model": "gpt-5", "llm_input": "summarize the ticket",
+            "gen_ai_system_instructions": "You are a support agent."}
+    found = content_fingerprint(call)
+    assert set(found) == {"anosys.prompt_hash", "anosys.input_chars", "anosys.system_hash"}
+    assert found["anosys.input_chars"] == "20" and len(found["anosys.prompt_hash"]) == 32
+    assert "ticket" not in json.dumps(found) and "support" not in json.dumps(found)
+    # the same prompt, however its JSON is spaced or ordered, has the same hash
+    a = content_fingerprint({"llm_model": "m", "gen_ai_input_messages": '[{"role": "user", "content": "hi"}]'})
+    b = content_fingerprint({"llm_model": "m", "gen_ai_input_messages": [{"content": "hi", "role": "user"}]})
+    assert a == b
+    assert content_fingerprint({"llm_input": "jane@example.com"}) == {}  # function arguments, not a prompt
+
+
+def test_structural_keys_survive_metadata_within_their_rules():
+    attributes = {
+        "anosys.node_id": "api.orders.post_pay", "anosys.sharing_mode": "structure",
+        "anosys.signature": "(order_id: str, " + "x" * 300 + ")", "anosys.code_ref": "app/orders.py:12",
+        "anosys.condition": "c" * 250, "anosys.fault_test": True, "http.status_code": 404,
+        "gen_ai.prompt.name": "a prompt with spaces",
+    }
+    out = finalize_app_record({"cvs18": json.dumps(attributes), "llm_input": "x"}, METADATA)
+    structural = json.loads(out["cvs197"])
+    assert len(structural["anosys.signature"]) == 300 and len(structural["anosys.condition"]) == 200
+    assert structural["anosys.fault_test"] == "true" and structural["http.status_code"] == "404"
+    assert "anosys.code_ref" not in structural  # structure sharing: file paths stay home
+    assert "gen_ai.prompt.name" not in structural  # not a code-level name
+    full = finalize_app_record({"cvs18": json.dumps({**attributes, "anosys.sharing_mode": "full"})}, METADATA)
+    assert json.loads(full["cvs197"])["anosys.code_ref"] == "app/orders.py:12"
 
 
 def test_extra_allowed_columns():

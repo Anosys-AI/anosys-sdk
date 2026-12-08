@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { finalizeAppRecord, prepareAppRecord, resolveAppLevel, appConsentValue } from '../src/capture.js';
+import { contentFingerprint, finalizeAppRecord, prepareAppRecord, resolveAppLevel, appConsentValue } from '../src/capture.js';
 
 const SPAN = {
   otel_trace_id: 't1', otel_name: 'chat', gen_ai_request_model: 'gpt-5',
@@ -36,9 +36,46 @@ describe('unified capture control', () => {
     assert.deepEqual(finalizeAppRecord(SPAN, 'metadata'), {
       otel_trace_id: 't1', otel_name: 'chat', gen_ai_request_model: 'gpt-5',
       gen_ai_usage_input_tokens: 12, cvb2: false, cvs200: 'openAI_Traces', cvs198: 'metadata;app',
+      // fingerprints of the prompt: sha256('[{"content":"hi","role":"user"}]')[:32] and its length
+      cvs197: '{"anosys.input_chars":"32","anosys.prompt_hash":"4e79873118cd9be7a1f0308b9cd77295"}',
     });
     assert.deepEqual(finalizeAppRecord({ cvs78: 'triage', llm_input: 'x' }, 'metadata', ['cvs78']),
       { cvs78: 'triage', cvs198: 'metadata;app' });
+  });
+
+  it('prompt fingerprints are hashes, of model calls only', () => {
+    const found = contentFingerprint({
+      gen_ai_request_model: 'gpt-5', llm_input: 'summarize the ticket', gen_ai_system_instructions: 'You are a support agent.',
+    });
+    assert.deepEqual(Object.keys(found).sort(), ['anosys.input_chars', 'anosys.prompt_hash', 'anosys.system_hash']);
+    assert.equal(found['anosys.input_chars'], '20');
+    assert.equal(found['anosys.prompt_hash'].length, 32);
+    assert.doesNotMatch(JSON.stringify(found), /ticket|support/);
+    // the same prompt, however its JSON is spaced or ordered, has the same hash
+    assert.deepEqual(
+      contentFingerprint({ llm_model: 'm', gen_ai_input_messages: '[{"role": "user", "content": "hi"}]' }),
+      contentFingerprint({ llm_model: 'm', gen_ai_input_messages: [{ content: 'hi', role: 'user' }] }),
+    );
+    assert.deepEqual(contentFingerprint({ llm_input: 'jane@example.com' }), {}); // function arguments, not a prompt
+  });
+
+  it('structural keys survive metadata within their rules', () => {
+    const attributes = {
+      'anosys.node_id': 'api.orders.post_pay', 'anosys.sharing_mode': 'structure',
+      'anosys.signature': `(order_id: str, ${'x'.repeat(300)})`, 'anosys.code_ref': 'app/orders.py:12',
+      'anosys.condition': 'c'.repeat(250), 'anosys.fault_test': true, 'http.status_code': 404,
+      'gen_ai.prompt.name': 'a prompt with spaces',
+    };
+    const out = finalizeAppRecord({ cvs18: JSON.stringify(attributes), llm_input: 'x' }, 'metadata');
+    const structural = JSON.parse(out.cvs197);
+    assert.equal(structural['anosys.signature'].length, 300);
+    assert.equal(structural['anosys.condition'].length, 200);
+    assert.equal(structural['anosys.fault_test'], 'true');
+    assert.equal(structural['http.status_code'], '404');
+    assert.equal(structural['anosys.code_ref'], undefined); // structure sharing: file paths stay home
+    assert.equal(structural['gen_ai.prompt.name'], undefined); // not a code-level name
+    const full = finalizeAppRecord({ cvs18: JSON.stringify({ ...attributes, 'anosys.sharing_mode': 'full' }) }, 'metadata');
+    assert.equal(JSON.parse(full.cvs197)['anosys.code_ref'], 'app/orders.py:12');
   });
 
   it('full keeps content, off sends nothing, labels never claim policy acceptance', () => {

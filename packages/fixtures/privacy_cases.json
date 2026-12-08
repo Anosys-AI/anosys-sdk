@@ -259,6 +259,7 @@
         "gen_ai_response_finish_reasons": [
           "stop"
         ],
+        "cvs197": "{\"anosys.input_chars\":\"17\",\"anosys.prompt_hash\":\"597125caa8073a4dd534c8b2388a6113\"}",
         "cvs198": "metadata;app"
       }
     },
@@ -295,6 +296,72 @@
         "llm_input": "p"
       },
       "expected": null
+    },
+    {
+      "why": "structural keys survive metadata; sharing gates, name and status rules apply; prompt fingerprints",
+      "level": "metadata",
+      "extra": [],
+      "record": {
+        "otel_name": "chat",
+        "cvs18": "{\"anosys\": {\"node_id\": \"fn.orders.price\", \"sharing_mode\": \"structure\", \"signature\": \"(order_id: str)\", \"code_ref\": \"app/orders.py:12\", \"condition\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\", \"fault_test\": true, \"budget_ms\": 300.0, \"security_role\": \"sink\", \"swallowed_count\": 2, \"outcome\": \"error\"}, \"http.response.status_code\": 503, \"http.status_code\": \"not a status\", \"gen_ai\": {\"prompt\": {\"name\": \"pmpt_triage\"}, \"request\": {\"parameters\": \"{\\\"text\\\": {\\\"format\\\": {\\\"name\\\": \\\"has spaces, so data\\\"}}, \\\"response_format\\\": {\\\"json_schema\\\": {\\\"name\\\": \\\"answer_v1\\\"}}}\"}}}",
+        "gen_ai_input_messages": "[{\"role\": \"user\", \"content\": \"Gr\u00fc\u00dfe\", \"n\": 1.0}]",
+        "llm_input": "ignored: messages come first",
+        "gen_ai_system_instructions": [
+          {
+            "type": "text",
+            "content": "be brief"
+          }
+        ],
+        "gen_ai_request_model": "gpt-5"
+      },
+      "expected": {
+        "otel_name": "chat",
+        "gen_ai_request_model": "gpt-5",
+        "cvs197": "{\"anosys.budget_ms\":\"300\",\"anosys.condition\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"anosys.fault_test\":\"true\",\"anosys.input_chars\":\"41\",\"anosys.node_id\":\"fn.orders.price\",\"anosys.outcome\":\"error\",\"anosys.prompt_hash\":\"7065775c73edc937bb09d294233ed996\",\"anosys.security_role\":\"sink\",\"anosys.signature\":\"(order_id: str)\",\"anosys.swallowed_count\":\"2\",\"anosys.system_hash\":\"48be540c9c839e66e2a9b6d288d3e2e0\",\"gen_ai.prompt.name\":\"pmpt_triage\",\"gen_ai.request.parameters.response_format.json_schema.name\":\"answer_v1\",\"http.response.status_code\":\"503\"}",
+        "cvs198": "metadata;app"
+      }
+    },
+    {
+      "why": "fingerprint from llm_input when there are no messages, merged into an existing structural column",
+      "level": "full",
+      "extra": [],
+      "record": {
+        "llm_input": "  same prompt  ",
+        "cvs197": "{\"anosys.app_id\":\"app-1\"}",
+        "gen_ai_response_model": "gpt-5"
+      },
+      "expected": {
+        "llm_input": "  same prompt  ",
+        "cvs197": "{\"anosys.app_id\":\"app-1\",\"anosys.input_chars\":\"11\",\"anosys.prompt_hash\":\"66fddd00ccb86fb21cdba02ac7bdda04\"}",
+        "gen_ai_response_model": "gpt-5",
+        "cvs198": "full;app"
+      }
+    },
+    {
+      "why": "no fingerprint without a model: llm_input then holds function arguments",
+      "level": "metadata",
+      "extra": [],
+      "record": {
+        "llm_input": "jane@example.com",
+        "otel_name": "lookup_user"
+      },
+      "expected": {
+        "otel_name": "lookup_user",
+        "cvs198": "metadata;app"
+      }
+    },
+    {
+      "why": "code_ref and match_keys need the sharing mode that allows them",
+      "level": "metadata",
+      "extra": [],
+      "record": {
+        "cvs18": "{\"anosys.node_id\": \"fn.a\", \"anosys.code_ref\": \"a.py:1\", \"anosys.match_keys\": \"{\\\"id\\\":\\\"btn\\\"}\"}",
+        "otel_resource": "{\"anosys.sharing_mode\": \"masked\"}"
+      },
+      "expected": {
+        "cvs197": "{\"anosys.node_id\":\"fn.a\"}",
+        "cvs198": "metadata;app"
+      }
     }
   ],
   "hook_filter": [

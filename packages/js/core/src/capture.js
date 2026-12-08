@@ -59,8 +59,52 @@ const STRUCTURAL_KEYS = [
   'anosys.env',
   'service.version',
   'service.instance.id',
+  // xRay 2.4: counts and class names only
+  'anosys.swallowed_count',
+  'anosys.swallowed_type',
+  'anosys.size',
+  'anosys.iterations',
+  'anosys.fault_test',
+  'anosys.security_role',
+  'anosys.budget_ms',
+  'anosys.complexity',
+  // the app map and decisions: the map already applies the sharing mode, and these are
+  // checked against it again below (signature, match_keys, code_ref)
+  'anosys.condition',
+  'anosys.signature',
+  'anosys.code_ref',
+  'anosys.match_keys',
+  'anosys.outcome',
+  // status and task: a number and short names, never content
+  'http.response.status_code',
+  'http.status_code',
+  'gen_ai.prompt.name',
+  'gen_ai.request.parameters.text.format.name',
+  'gen_ai.request.parameters.response_format.json_schema.name',
 ];
+// Also in the structural column, from contentFingerprint: anosys.prompt_hash,
+// anosys.system_hash and anosys.input_chars (hashes and a length, never the text).
 const STRUCTURAL_MAX = 128;
+// Map fields the app map cuts to a longer length itself; every other key is cut to 128.
+const STRUCTURAL_LONG = { 'anosys.condition': 200, 'anosys.signature': 300, 'anosys.code_ref': 300, 'anosys.match_keys': 512 };
+// Map fields that depend on the sharing mode of the record: sent only when it allows them.
+const SHARING_GATED = {
+  'anosys.signature': ['full', 'structure'],
+  'anosys.match_keys': ['full', 'structure'],
+  'anosys.code_ref': ['full'],
+};
+// Values that must be a short code-level name (OpenAI requires ^[a-zA-Z0-9_-]{1,64}$ for
+// schema names) or an HTTP status; anything else could be data and is left out.
+const NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+const isName = (v) => NAME.test(v);
+const isStatus = (v) => /^[0-9]{3}$/.test(v) && Number(v) >= 100 && Number(v) <= 599;
+const STRUCTURAL_RULES = {
+  'gen_ai.prompt.name': isName,
+  'gen_ai.request.parameters.text.format.name': isName,
+  'gen_ai.request.parameters.response_format.json_schema.name': isName,
+  'http.response.status_code': isStatus,
+  'http.status_code': isStatus,
+};
 
 function asObject(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
@@ -73,15 +117,28 @@ function asObject(value) {
   return {};
 }
 
-/** `key` as a flat dotted key, or as a nested path (integrations nest dotted keys). */
+/**
+ * `key` as a flat dotted key, or as a nested path (integrations nest dotted keys), where any
+ * part of the path may also be a flat key or a JSON object kept as a string.
+ */
 function lookup(attrs, key) {
   if (Object.prototype.hasOwnProperty.call(attrs, key)) return attrs[key];
-  let node = attrs;
-  for (const part of key.split('.')) {
-    if (!node || typeof node !== 'object' || !Object.prototype.hasOwnProperty.call(node, part)) return undefined;
-    node = node[part];
+  const parts = key.split('.');
+  for (let i = parts.length - 1; i > 0; i--) {
+    const head = parts.slice(0, i).join('.');
+    if (!Object.prototype.hasOwnProperty.call(attrs, head)) continue;
+    const child = asObject(attrs[head]);
+    const found = Object.keys(child).length ? lookup(child, parts.slice(i).join('.')) : undefined;
+    if (found !== undefined && found !== null) return found;
   }
-  return node;
+  return undefined;
+}
+
+/** A string, number or boolean as the text stored in the structural column. */
+function scalar(value) {
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) return String(value).trim() || null;
+  return null;
 }
 
 /**
@@ -94,12 +151,16 @@ function structuralValue(record) {
     asObject('cvs18' in record ? record.cvs18 : record.attributes),
     asObject(record.otel_resource),
   ];
+  const mode = sources.map((attrs) => lookup(attrs, 'anosys.sharing_mode')).find((v) => typeof v === 'string');
+  const sharing = mode === undefined ? null : mode.toLowerCase();
   const found = {};
   for (const key of STRUCTURAL_KEYS) {
+    if (SHARING_GATED[key] && !SHARING_GATED[key].includes(sharing)) continue;
     for (const attrs of sources) {
-      const v = lookup(attrs, key);
-      if ((typeof v === 'string' || typeof v === 'number') && String(v).trim()) {
-        found[key] = String(v).trim().slice(0, STRUCTURAL_MAX);
+      const v = scalar(lookup(attrs, key));
+      if (v !== null) {
+        const rule = STRUCTURAL_RULES[key];
+        if (!rule || rule(v)) found[key] = v.slice(0, STRUCTURAL_LONG[key] ?? STRUCTURAL_MAX);
         break;
       }
     }
@@ -110,9 +171,69 @@ function structuralValue(record) {
       if (sid) found['anosys.app_session'] = sid;
     } catch (e) { /* no session */ }
   }
-  const keys = Object.keys(found).sort();
-  if (!keys.length) return null;
-  return JSON.stringify(Object.fromEntries(keys.map((k) => [k, found[k]])));
+  return Object.keys(found).length ? structuralJson(found) : null;
+}
+
+const structuralJson = (found) => JSON.stringify(Object.fromEntries(Object.keys(found).sort().map((k) => [k, found[k]])));
+
+// Content columns (after key mapping) a fingerprint is taken of: the prompt (messages first,
+// then the flat text) and the system instructions. Only on model calls (a model column is
+// set): elsewhere llm_input holds function arguments, short values whose hash could be guessed.
+const MODEL_COLUMNS = ['gen_ai_request_model', 'gen_ai_response_model', 'llm_model'];
+const PROMPT_COLUMNS = ['gen_ai_input_messages', 'llm_input'];
+const SYSTEM_COLUMNS = ['gen_ai_system_instructions'];
+
+/** JSON with sorted keys and no spaces: the same text Python's json.dumps(sort_keys=True) gives. */
+function sortedJson(value) {
+  if (Array.isArray(value)) return `[${value.map((v) => (v === undefined ? 'null' : sortedJson(v))).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${sortedJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** Content as one canonical string: JSON with sorted keys and no spaces, or the text itself. */
+function canonical(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text.startsWith('{') && !text.startsWith('[')) return text || null;
+    try { value = JSON.parse(text); } catch { return text || null; }
+  }
+  if (typeof value !== 'object') return String(value).trim() || null;
+  if (Array.isArray(value) ? !value.length : !Object.keys(value).length) return null;
+  return sortedJson(value);
+}
+
+const digest = (text) => require('node:crypto').createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 32);
+
+/**
+ * One-way fingerprints of a model call's prompt, for every level including `metadata`:
+ * `anosys.prompt_hash` (SHA-256 of the canonical prompt, first 32 hex), `anosys.input_chars`
+ * (its length in characters) and `anosys.system_hash` (the same for the system
+ * instructions). They tell a repeated prompt from a new one and show prompt size; the text
+ * itself is never sent with them. Same values in every AnoSys SDK.
+ */
+function contentFingerprint(record) {
+  const out = {};
+  if (!MODEL_COLUMNS.some((k) => typeof record[k] === 'string' && record[k].trim())) return out;
+  const prompt = PROMPT_COLUMNS.map((k) => canonical(record[k])).find(Boolean);
+  if (prompt) {
+    out['anosys.prompt_hash'] = digest(prompt);
+    out['anosys.input_chars'] = String([...prompt].length); // characters, as Python counts them
+  }
+  const system = SYSTEM_COLUMNS.map((k) => canonical(record[k])).find(Boolean);
+  if (system) out['anosys.system_hash'] = digest(system);
+  return out;
+}
+
+/** The record with its prompt fingerprints added to the structural column. */
+function withFingerprint(record) {
+  let fingerprint;
+  try { fingerprint = contentFingerprint(record); } catch { return record; } // an odd value must not cost the record
+  if (!Object.keys(fingerprint).length) return record;
+  return { ...record, [STRUCTURAL_COLUMN]: structuralJson({ ...asObject(record[STRUCTURAL_COLUMN]), ...fingerprint }) };
 }
 
 function normalizeExplicit(level) {
@@ -192,6 +313,7 @@ function finalizeAppRecord(record, level, extraAllowed = []) {
   record = joinSentParent(record);
   const structural = record[STRUCTURAL_COLUMN] ? null : structuralValue(record);
   if (structural) record = { ...record, [STRUCTURAL_COLUMN]: structural };
+  record = withFingerprint(record); // before the text is dropped at metadata
   let result;
   if (level === METADATA) {
     result = stripContent(record, new Set([...APP_METADATA_STRING_COLUMNS, ...extraAllowed]));
@@ -308,4 +430,5 @@ module.exports = {
   STRUCTURAL_KEYS,
   structuralValue,
   addStructural,
+  contentFingerprint,
 };
