@@ -206,11 +206,30 @@ function canonical(value) {
   return sortedJson(value);
 }
 
-const digest = (text) => require('node:crypto').createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 32);
+const FINGERPRINT_LABEL = 'anosys-fingerprint-v1';
+
+/**
+ * The key for prompt fingerprints when field encryption is on (ANOSYS_ENCRYPTION_KEY), from the
+ * same passphrase and workspace salt as the encryption keys; null when it is off. With a key the
+ * fingerprints are HMAC-SHA256, so only holders of the workspace keys can test a guessed prompt.
+ */
+function fingerprintKey() {
+  const { deriveKeys, getEncryptionKey } = require('./encryption.js');
+  const passphrase = getEncryptionKey();
+  if (!passphrase) return null;
+  return require('node:crypto').createHmac('sha256', deriveKeys(passphrase).kEnc).update(FINGERPRINT_LABEL, 'utf8').digest();
+}
+
+const digest = (text, key = null) => {
+  const crypto = require('node:crypto');
+  const h = key ? crypto.createHmac('sha256', key) : crypto.createHash('sha256');
+  return h.update(text, 'utf8').digest('hex').slice(0, 32);
+};
 
 /**
  * One-way fingerprints of a model call's prompt, for every level including `metadata`:
- * `anosys.prompt_hash` (SHA-256 of the canonical prompt, first 32 hex), `anosys.input_chars`
+ * `anosys.prompt_hash` (SHA-256 of the canonical prompt, first 32 hex; HMAC-SHA256 with the
+ * workspace keys when field encryption is on, see `fingerprintKey`), `anosys.input_chars`
  * (its length in characters) and `anosys.system_hash` (the same for the system
  * instructions). They tell a repeated prompt from a new one and show prompt size; the text
  * itself is never sent with them. Same values in every AnoSys SDK.
@@ -218,13 +237,14 @@ const digest = (text) => require('node:crypto').createHash('sha256').update(text
 function contentFingerprint(record) {
   const out = {};
   if (!MODEL_COLUMNS.some((k) => typeof record[k] === 'string' && record[k].trim())) return out;
+  const key = fingerprintKey();
   const prompt = PROMPT_COLUMNS.map((k) => canonical(record[k])).find(Boolean);
   if (prompt) {
-    out['anosys.prompt_hash'] = digest(prompt);
+    out['anosys.prompt_hash'] = digest(prompt, key);
     out['anosys.input_chars'] = String([...prompt].length); // characters, as Python counts them
   }
   const system = SYSTEM_COLUMNS.map((k) => canonical(record[k])).find(Boolean);
-  if (system) out['anosys.system_hash'] = digest(system);
+  if (system) out['anosys.system_hash'] = digest(system, key);
   return out;
 }
 

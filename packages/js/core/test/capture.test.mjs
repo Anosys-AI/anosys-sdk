@@ -97,3 +97,27 @@ describe('unified capture control', () => {
     delete process.env.ANOSYS_ENCRYPTION_SALT;
   });
 });
+
+describe('prompt fingerprints with field encryption', () => {
+  it('use the workspace keys when ANOSYS_ENCRYPTION_KEY is set (same values as Python)', () => {
+    const call = { llm_model: 'm', gen_ai_input_messages: [{ content: 'hi', role: 'user' }], gen_ai_system_instructions: 'Be brief.' };
+    const saved = { key: process.env.ANOSYS_ENCRYPTION_KEY, salt: process.env.ANOSYS_ENCRYPTION_SALT };
+    try {
+      delete process.env.ANOSYS_ENCRYPTION_KEY;
+      const plain = contentFingerprint(call);
+      assert.equal(plain['anosys.prompt_hash'], '4e79873118cd9be7a1f0308b9cd77295');
+      process.env.ANOSYS_ENCRYPTION_KEY = 'test-passphrase';
+      process.env.ANOSYS_ENCRYPTION_SALT = 'ws-salt';
+      const keyed = contentFingerprint(call);
+      assert.equal(keyed['anosys.prompt_hash'], '98e3cbcc3e4d355e7adde7afb4f6a12d');
+      assert.equal(keyed['anosys.system_hash'], 'd1b089010029a37cd525596c37894c2c');
+      assert.equal(keyed['anosys.input_chars'], plain['anosys.input_chars']);
+      assert.deepEqual(contentFingerprint(call), keyed);
+      process.env.ANOSYS_ENCRYPTION_SALT = 'other-workspace';
+      assert.ok(![keyed['anosys.prompt_hash'], plain['anosys.prompt_hash']].includes(contentFingerprint(call)['anosys.prompt_hash']));
+    } finally {
+      if (saved.key === undefined) delete process.env.ANOSYS_ENCRYPTION_KEY; else process.env.ANOSYS_ENCRYPTION_KEY = saved.key;
+      if (saved.salt === undefined) delete process.env.ANOSYS_ENCRYPTION_SALT; else process.env.ANOSYS_ENCRYPTION_SALT = saved.salt;
+    }
+  });
+});

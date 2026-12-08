@@ -116,3 +116,22 @@ def test_prepare_encrypts_after_filtering(monkeypatch):
 
 def test_strip_content_drops_objects_and_none():
     assert strip_content({"a": None, "b": {"x": 1}, "c": 1}) == {"c": 1}
+
+
+def test_prompt_fingerprints_use_the_workspace_keys_when_encryption_is_on(monkeypatch):
+    from anosys_sdk_core.capture import content_fingerprint
+    call = {"llm_model": "m", "gen_ai_input_messages": [{"content": "hi", "role": "user"}],
+            "gen_ai_system_instructions": "Be brief."}
+    monkeypatch.delenv("ANOSYS_ENCRYPTION_KEY", raising=False)
+    plain = content_fingerprint(call)
+    assert plain["anosys.prompt_hash"] == "4e79873118cd9be7a1f0308b9cd77295"  # sha256, no key
+    monkeypatch.setenv("ANOSYS_ENCRYPTION_KEY", "test-passphrase")
+    monkeypatch.setenv("ANOSYS_ENCRYPTION_SALT", "ws-salt")
+    keyed = content_fingerprint(call)
+    # HMAC-SHA256 with a key from the passphrase and salt; the JavaScript SDK gives the same values
+    assert keyed["anosys.prompt_hash"] == "98e3cbcc3e4d355e7adde7afb4f6a12d"
+    assert keyed["anosys.system_hash"] == "d1b089010029a37cd525596c37894c2c"
+    assert keyed["anosys.input_chars"] == plain["anosys.input_chars"]
+    assert content_fingerprint(call) == keyed  # repeats still match within the workspace
+    monkeypatch.setenv("ANOSYS_ENCRYPTION_SALT", "other-workspace")
+    assert content_fingerprint(call)["anosys.prompt_hash"] not in (keyed["anosys.prompt_hash"], plain["anosys.prompt_hash"])

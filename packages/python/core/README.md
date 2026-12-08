@@ -76,7 +76,8 @@ Structural ids (`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, `anosys
 `anosys.mode`, `anosys.env`, `service.version`, the App Graph labels and the app map's fields, the HTTP
 status and short prompt or schema names) are also sent in `cvs197` as compact JSON, so they
 are kept at the `metadata` collection level, where attribute blobs are dropped. AI calls add
-`anosys.prompt_hash`, `anosys.system_hash` (SHA-256, first 32 hex) and `anosys.input_chars` there:
+`anosys.prompt_hash`, `anosys.system_hash` (SHA-256, first 32 hex; keyed with your encryption key and salt when
+`ANOSYS_ENCRYPTION_KEY` is set) and `anosys.input_chars` there:
 repeated prompts can be told apart without sending their text.
 
 ## See how your app works (xRay)

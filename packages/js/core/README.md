@@ -36,7 +36,8 @@ app.use(anosysSessionMiddleware());   // Express / Connect
 The id is random, rotates with the web session and is not personal data. Structural ids
 (`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, ..., the app map's fields, the HTTP status
 and short prompt or schema names) are also sent in `cvs197`, so they are kept at the `metadata`
-collection level. AI calls add `anosys.prompt_hash`, `anosys.system_hash` (SHA-256, first 32 hex)
+collection level. AI calls add `anosys.prompt_hash`, `anosys.system_hash` (SHA-256, first 32 hex;
+keyed with your encryption key and salt when `ANOSYS_ENCRYPTION_KEY` is set)
 and `anosys.input_chars` there: repeated prompts can be told apart without sending their text.
 
 ## See how your app works (xRay)

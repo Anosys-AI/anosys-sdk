@@ -33,6 +33,7 @@ a denylist: a new attribute stays out until it is listed here.
 """
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -255,14 +256,35 @@ def _canonical(value: Any) -> Optional[str]:
     return json.dumps(_integral(value), separators=(",", ":"), sort_keys=True, ensure_ascii=False)
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:32]
+_FINGERPRINT_LABEL = b"anosys-fingerprint-v1"
+
+
+def fingerprint_key() -> Optional[bytes]:
+    """
+    The key for prompt fingerprints when field encryption is on (ANOSYS_ENCRYPTION_KEY), from the
+    same passphrase and workspace salt as the encryption keys; None when it is off. With a key the
+    fingerprints are HMAC-SHA256, so only holders of the workspace keys can test a guessed prompt.
+    """
+    from anosys_sdk_core.encryption import derive_keys, get_encryption_key
+
+    passphrase = get_encryption_key()
+    if not passphrase:
+        return None
+    return hmac.new(derive_keys(passphrase)[0], _FINGERPRINT_LABEL, hashlib.sha256).digest()
+
+
+def _digest(text: str, key: Optional[bytes] = None) -> str:
+    data = text.encode("utf-8", "replace")
+    if key:
+        return hmac.new(key, data, hashlib.sha256).hexdigest()[:32]
+    return hashlib.sha256(data).hexdigest()[:32]
 
 
 def content_fingerprint(record: Dict[str, Any]) -> Dict[str, Any]:
     """
     One-way fingerprints of a model call's prompt, for every level including ``metadata``:
-    ``anosys.prompt_hash`` (SHA-256 of the canonical prompt, first 32 hex), ``anosys.input_chars``
+    ``anosys.prompt_hash`` (SHA-256 of the canonical prompt, first 32 hex; HMAC-SHA256 with the
+    workspace keys when field encryption is on, see ``fingerprint_key``), ``anosys.input_chars``
     (its length in characters) and ``anosys.system_hash`` (the same for the system
     instructions). They tell a repeated prompt from a new one and show prompt size; the text
     itself is never sent with them. Same values in every AnoSys SDK.
@@ -270,13 +292,14 @@ def content_fingerprint(record: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     if not any(isinstance(record.get(k), str) and record[k].strip() for k in _MODEL_COLUMNS):
         return out
+    key = fingerprint_key()
     prompt = next((c for c in (_canonical(record.get(k)) for k in _PROMPT_COLUMNS) if c), None)
     if prompt:
-        out["anosys.prompt_hash"] = _digest(prompt)
+        out["anosys.prompt_hash"] = _digest(prompt, key)
         out["anosys.input_chars"] = str(len(prompt))
     system = next((c for c in (_canonical(record.get(k)) for k in _SYSTEM_COLUMNS) if c), None)
     if system:
-        out["anosys.system_hash"] = _digest(system)
+        out["anosys.system_hash"] = _digest(system, key)
     return out
 
 
