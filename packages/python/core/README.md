@@ -73,8 +73,11 @@ Work started from a request keeps the session: asyncio tasks always, threads and
 not personal data. Values that aren't `[A-Za-z0-9-]{8,64}` are ignored.
 
 Structural ids (`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, `anosys.workflow_id`,
-`anosys.mode`, `anosys.env`, `service.version` and the App Graph labels) are also sent in `cvs197` as compact JSON, so they
-are kept at the `metadata` collection level, where attribute blobs are dropped.
+`anosys.mode`, `anosys.env`, `service.version`, the App Graph labels and the app map's fields, the HTTP
+status and short prompt or schema names) are also sent in `cvs197` as compact JSON, so they
+are kept at the `metadata` collection level, where attribute blobs are dropped. AI calls add
+`anosys.prompt_hash`, `anosys.system_hash` (SHA-256, first 32 hex) and `anosys.input_chars` there:
+repeated prompts can be told apart without sending their text.
 
 ## See how your app works (xRay)
 
@@ -98,6 +101,12 @@ xray.decision("fn.refund.check", "approved")
 Every request becomes one trace, named after its route, with your steps, AI calls, HTTP calls and
 queries inside it. If your app sets up OpenTelemetry itself, call `init` after that. Short scripts
 can call `xray.flush()` to send what is waiting.
+
+Steps in `anosys-map.json` can also say what they are for: `"role"` (`source` where outside input
+enters, `guard` where it is checked, `sink` where it must not arrive unchecked), `"budget_ms"` (how
+long the step should take) and `"complexity"`. Steps that run side by side share a `"parallel_group"`
+(an id, on the step or on the link into it), and a ui step's `"match_keys"` (`id`, `section`,
+`routes`, `pages`) tie web clicks and page views to it; neither is sent in masked sharing.
 
 Check the setup, then send the app map once (`anosys-map.json` in your repository lists the app's steps and how they connect; your app never reads it):
 

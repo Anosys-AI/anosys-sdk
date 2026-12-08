@@ -63,8 +63,47 @@
     {"why": "link type", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}, {"id": "fn.b"}], "links": [{"from": "fn.a", "to": "fn.b", "type": "x"}]}, "problems": ["link 1: unknown type"]},
     {"why": "workflows", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a", "workflows": "w"}], "links": []}, "problems": ["fn.a: \"workflows\" must be a list of ids"]},
     {"why": "not an object", "file": [], "problems": ["the file must hold one JSON object"]},
-    {"why": "several", "file": {"steps": [{"id": "x"}, 3], "links": [null]}, "problems": ["\"version\" must be 1", "\"app_id\" is missing or not valid", "step 1: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext", "step 2: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext", "link 1: ?, ? is not in steps"]}
+    {"why": "several", "file": {"steps": [{"id": "x"}, 3], "links": [null]}, "problems": ["\"version\" must be 1", "\"app_id\" is missing or not valid", "step 1: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext", "step 2: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext", "link 1: ?, ? is not in steps"]},
+    {"why": "role, budget and complexity", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "api.orders.post_pay", "role": "admin", "budget_ms": 0, "complexity": true}, {"id": "fn.orders.price", "budget_ms": "fast"}], "links": []}, "problems": ["api.orders.post_pay: \"role\" must be one of source, guard, sink", "api.orders.post_pay: \"budget_ms\" must be a number above 0 and up to 86400000", "api.orders.post_pay: \"complexity\" must be a number above 0 and up to 10000", "fn.orders.price: \"budget_ms\" must be a number above 0 and up to 86400000"]},
+    {"why": "parallel groups and match keys", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "ui.a.b", "parallel_group": "has space", "match_keys": {"id": "b", "selector": "#b"}}, {"id": "fn.a", "match_keys": {"pages": ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]}}, {"id": "fn.b", "match_keys": {"routes": "/a"}}], "links": [{"from": "ui.a.b", "to": "fn.a", "parallel_group": 3}]}, "problems": ["ui.a.b: \"parallel_group\" must be an id", "ui.a.b: \"match_keys\" must be an object with id and section (text) and routes and pages (lists of text)", "fn.a: \"match_keys\" must be an object with id and section (text) and routes and pages (lists of text)", "fn.b: \"match_keys\" must be an object with id and section (text) and routes and pages (lists of text)", "link 1: \"parallel_group\" must be an id"]}
   ],
+  "map_groups": {
+    "file": {"version": 1, "app_id": "app-1", "service": "shop",
+      "steps": [
+        {"id": "ui.checkout.btn_pay", "match_keys": {"section": "checkout", "id": "btn_pay", "pages": ["/checkout"], "routes": ["/checkout/{step}"]}},
+        {"id": "fn.pricing.fork", "type": "parallel_fork"},
+        {"id": "ext.tax.quote", "parallel_group": "pg.quotes"},
+        {"id": "ext.shipping.quote", "parallel_group": "pg.quotes"},
+        {"id": "fn.pricing.join", "type": "parallel_join"}
+      ],
+      "links": [
+        {"from": "ui.checkout.btn_pay", "to": "fn.pricing.fork"},
+        {"from": "fn.pricing.fork", "to": "ext.tax.quote", "type": "spawns_parallel"},
+        {"from": "fn.pricing.fork", "to": "ext.shipping.quote", "type": "spawns_parallel", "parallel_group": "pg.shipping"},
+        {"from": "ext.tax.quote", "to": "fn.pricing.join", "type": "joins"},
+        {"from": "ext.shipping.quote", "to": "fn.pricing.join", "type": "joins"}
+      ]
+    },
+    "attributes": {
+      "full": [
+        {"anosys.match_keys": "{\"id\":\"btn_pay\",\"pages\":[\"/checkout\"],\"routes\":[\"/checkout/{step}\"],\"section\":\"checkout\"}"},
+        {},
+        {"anosys.parallel_group": "pg.quotes"},
+        {},
+        {"anosys.parallel_group": "pg.shipping"},
+        {}
+      ],
+      "structure": [
+        {"anosys.match_keys": "{\"id\":\"btn_pay\",\"pages\":[\"/checkout\"],\"routes\":[\"/checkout/{step}\"],\"section\":\"checkout\"}"},
+        {},
+        {"anosys.parallel_group": "pg.quotes"},
+        {},
+        {"anosys.parallel_group": "pg.shipping"},
+        {}
+      ],
+      "masked": [{}, {}, {}, {}, {}, {}]
+    }
+  },
   "map": {
     "file": {
       "version": 1,
@@ -74,6 +113,7 @@
         {
           "id": "ui.checkout.btn_pay",
           "type": "ui_action",
+          "role": "source",
           "workflows": [
             "wf.checkout"
           ]
@@ -86,7 +126,10 @@
             "wf.refund"
           ],
           "signature": "(order_id: str)",
-          "code_ref": "app/orders.py:12"
+          "code_ref": "app/orders.py:12",
+          "role": "sink",
+          "budget_ms": 300,
+          "complexity": 4
         },
         {
           "id": "fn.orders.price",
@@ -143,8 +186,8 @@
     },
     "rows": {
       "full": [
-        {"parent": null, "attributes": {"anosys.node_id": "ui.checkout.btn_pay", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.checkout"}},
-        {"parent": null, "attributes": {"anosys.node_id": "api.orders.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.refund", "anosys.signature": "(order_id: str)", "anosys.code_ref": "app/orders.py:12"}},
+        {"parent": null, "attributes": {"anosys.node_id": "ui.checkout.btn_pay", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.checkout", "anosys.security_role": "source"}},
+        {"parent": null, "attributes": {"anosys.node_id": "api.orders.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.refund", "anosys.signature": "(order_id: str)", "anosys.code_ref": "app/orders.py:12", "anosys.security_role": "sink", "anosys.budget_ms": 300, "anosys.complexity": 4}},
         {"parent": 1, "attributes": {"anosys.node_id": "fn.orders.price", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
         {"parent": 2, "attributes": {"anosys.node_id": "data.orders.load", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
         {"parent": null, "attributes": {"anosys.node_id": "fn.jobs.a", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
@@ -154,8 +197,8 @@
         {"parent": 5, "attributes": {"anosys.node_id": "fn.jobs.a", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "on_error"}}
       ],
       "structure": [
-        {"parent": null, "attributes": {"anosys.node_id": "ui.checkout.btn_pay", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.checkout"}},
-        {"parent": null, "attributes": {"anosys.node_id": "api.orders.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.refund", "anosys.signature": "(order_id: str)"}},
+        {"parent": null, "attributes": {"anosys.node_id": "ui.checkout.btn_pay", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.checkout", "anosys.security_role": "source"}},
+        {"parent": null, "attributes": {"anosys.node_id": "api.orders.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.refund", "anosys.signature": "(order_id: str)", "anosys.security_role": "sink", "anosys.budget_ms": 300, "anosys.complexity": 4}},
         {"parent": 1, "attributes": {"anosys.node_id": "fn.orders.price", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
         {"parent": 2, "attributes": {"anosys.node_id": "data.orders.load", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
         {"parent": null, "attributes": {"anosys.node_id": "fn.jobs.a", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
@@ -165,8 +208,8 @@
         {"parent": 5, "attributes": {"anosys.node_id": "fn.jobs.a", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "on_error"}}
       ],
       "masked": [
-        {"parent": null, "attributes": {"anosys.node_id": "ui.a32290412c", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.604de32d29"}},
-        {"parent": null, "attributes": {"anosys.node_id": "api.69c09b58c9", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.37fff8d175"}},
+        {"parent": null, "attributes": {"anosys.node_id": "ui.a32290412c", "anosys.layer": "ui", "anosys.node_type": "ui_action", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.604de32d29", "anosys.security_role": "source"}},
+        {"parent": null, "attributes": {"anosys.node_id": "api.69c09b58c9", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes", "anosys.workflow_id": "wf.37fff8d175", "anosys.security_role": "sink", "anosys.budget_ms": 300, "anosys.complexity": 4}},
         {"parent": 1, "attributes": {"anosys.node_id": "fn.196e40dee0", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
         {"parent": 2, "attributes": {"anosys.node_id": "data.8ce9bdb672", "anosys.layer": "data", "anosys.node_type": "db", "anosys.edge_type": "reads"}},
         {"parent": null, "attributes": {"anosys.node_id": "fn.998dbacbad", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},

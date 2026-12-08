@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { xray } from '../src/index.js';
 import * as names from '../src/xray/names.js';
 import * as appMap from '../src/xray/appMap.js';
+import { finalizeAppRecord } from '../src/capture.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -64,6 +65,30 @@ describe('xray shared cases', () => {
         assert.equal('anosys.code_ref' in a, 'anosys.code_ref' in expected[i].attributes);
       });
       if (sharing === 'masked') assert.doesNotMatch(JSON.stringify(rows), /orders|checkout|cart/);
+    });
+  }
+
+  for (const sharing of ['full', 'structure', 'masked']) {
+    it(`map parallel groups and match keys (${sharing})`, () => {
+      const c = CASES.map_groups;
+      const rows = appMap.records(appMap.validate({ ...c.file, sharing }), 'run-1');
+      const keys = ['anosys.parallel_group', 'anosys.match_keys'];
+      assert.deepEqual(rows.map((r) => Object.fromEntries(Object.entries(attributes(r)).filter(([k]) => keys.includes(k)))), c.attributes[sharing]);
+    });
+
+    it(`map rows keep what the console reads at metadata (${sharing})`, () => {
+      // ANOSYS_COLLECTION_LEVEL=metadata drops cvs18: the map's fields stay in cvs197
+      for (const file of [CASES.map.file, CASES.map_groups.file]) {
+        for (const row of appMap.records(appMap.validate({ ...file, sharing }), 'run-1')) {
+          const sent = finalizeAppRecord(row, 'metadata');
+          assert.equal(sent.cvs18, undefined);
+          const kept = JSON.parse(sent.cvs197);
+          for (const [key, value] of Object.entries(attributes(row))) {
+            if (['anosys.sharing_mode', 'anosys.instrumentation_level'].includes(key)) continue;
+            assert.equal(kept[key], String(value), `${sharing} ${key}`);
+          }
+        }
+      }
     });
   }
 

@@ -11,6 +11,11 @@ from anosys_sdk_core.xray._names import EDGE_TYPES, LAYER_TYPES, NODE_TYPES, bui
 from anosys_sdk_core.xray._runtime import mask_key, service_version
 
 SHARING = ("full", "structure", "masked")
+ROLES = ("source", "guard", "sink")  # where outside input enters, what checks it, what it must not reach unchecked
+# how web clicks and page views find a ui step: its data-anosys-id, section, route templates, page paths
+_MATCH_TEXT = ("id", "section")
+_MATCH_LISTS = ("routes", "pages")
+_MATCH_MAX = 512  # characters of the JSON sent
 MAX_ROWS = 5000  # the console reads this many
 _ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}\Z")
 _APP_ID = re.compile(r"^[A-Za-z0-9_.:+/-]{1,128}\Z")
@@ -26,6 +31,26 @@ class MapError(ValueError):
 
 def _is_id(value: Any) -> bool:
     return isinstance(value, str) and bool(_ID.match(value))
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 128
+
+
+def _match_keys(value: Any) -> Optional[str]:
+    """A step's match_keys as compact JSON with sorted keys, or None when they are not valid."""
+    if not isinstance(value, dict) or not value:
+        return None
+    out: Dict[str, Any] = {}
+    for key in sorted(value):
+        item = value[key]
+        if key in _MATCH_TEXT and _is_text(item):
+            out[key] = item
+        elif key in _MATCH_LISTS and isinstance(item, list) and len(item) <= 20 and all(_is_text(v) for v in item):
+            out[key] = item
+        else:
+            return None
+    return json.dumps(out, separators=(",", ":"), ensure_ascii=False)
 
 
 def validate(data: Any) -> Dict[str, Any]:
@@ -62,7 +87,22 @@ def validate(data: Any) -> Dict[str, Any]:
         for field in ("signature", "code_ref"):
             if step.get(field) is not None and not isinstance(step[field], str):
                 problems.append(f'{node_id}: "{field}" must be text')
-        steps[node_id] = {**step, "workflows": list(dict.fromkeys(workflows))}
+        if step.get("role") is not None and step["role"] not in ROLES:
+            problems.append(f'{node_id}: "role" must be one of {", ".join(ROLES)}')
+        for field, most in (("budget_ms", 86_400_000), ("complexity", 10_000)):
+            value = step.get(field)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= most):
+                problems.append(f'{node_id}: "{field}" must be a number above 0 and up to {most}')
+        if step.get("parallel_group") is not None and not _is_id(step["parallel_group"]):
+            problems.append(f'{node_id}: "parallel_group" must be an id')
+        match_keys = None
+        if step.get("match_keys") is not None:
+            match_keys = _match_keys(step["match_keys"])
+            if match_keys is None:
+                problems.append(f'{node_id}: "match_keys" must be an object with id and section (text) and routes and pages (lists of text)')
+            elif len(match_keys) > _MATCH_MAX:
+                problems.append(f'{node_id}: "match_keys" is too long (at most {_MATCH_MAX} characters)')
+        steps[node_id] = {**step, "workflows": list(dict.fromkeys(workflows)), "match_keys": match_keys}
 
     links: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for i, link in enumerate(data.get("links") or [], 1):
@@ -75,6 +115,8 @@ def validate(data: Any) -> Dict[str, Any]:
             problems.append(f"link {i}: unknown type")
         if link.get("condition") is not None and not isinstance(link["condition"], str):
             problems.append(f'link {i}: "condition" must be text')
+        if link.get("parallel_group") is not None and not _is_id(link["parallel_group"]):
+            problems.append(f'link {i}: "parallel_group" must be an id')
         if source != target:
             links.setdefault((source, target), link)
     if problems:
@@ -175,6 +217,16 @@ def records(app: Dict[str, Any], run_id: Optional[str] = None) -> List[Dict[str,
                 attributes["anosys.signature"] = step["signature"][:300]
             if step.get("code_ref") and not row["extra"] and app["sharing"] == "full":
                 attributes["anosys.code_ref"] = step["code_ref"][:300]
+            if step.get("match_keys") and not row["extra"]:
+                attributes["anosys.match_keys"] = step["match_keys"]
+            group = link.get("parallel_group") or (None if row["extra"] else step.get("parallel_group"))
+            if group:
+                attributes["anosys.parallel_group"] = group
+        if not row["extra"]:  # what the code is for, never what it holds: sent in every sharing mode
+            for field, attribute in (("role", "anosys.security_role"), ("budget_ms", "anosys.budget_ms"),
+                                     ("complexity", "anosys.complexity")):
+                if step.get(field) is not None:
+                    attributes[attribute] = step[field]
         attributes.update({k: v for k, v in identity.items() if k.startswith("anosys.")})
         attributes["anosys.discovery_seq"] = i + 1
         start = now + i * 1_000_000

@@ -34,8 +34,10 @@ app.use(anosysSessionMiddleware());   // Express / Connect
 ```
 
 The id is random, rotates with the web session and is not personal data. Structural ids
-(`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, ...) are also sent in `cvs197`, so they
-are kept at the `metadata` collection level.
+(`anosys.app_id`, `anosys.app_session`, `anosys.node_id`, ..., the app map's fields, the HTTP status
+and short prompt or schema names) are also sent in `cvs197`, so they are kept at the `metadata`
+collection level. AI calls add `anosys.prompt_hash`, `anosys.system_hash` (SHA-256, first 32 hex)
+and `anosys.input_chars` there: repeated prompts can be told apart without sending their text.
 
 ## See how your app works (xRay)
 
@@ -67,6 +69,12 @@ inside it. To add a database client, install its OpenTelemetry instrumentation; 
 own, as long as `xray.mjs` runs before the client is imported. If your app sets up OpenTelemetry
 itself, call `init` after that. Call `await xray.flush()` before `process.exit()` or at the end of
 a serverless handler.
+
+Steps in `anosys-map.json` can also say what they are for: `"role"` (`source` where outside input
+enters, `guard` where it is checked, `sink` where it must not arrive unchecked), `"budget_ms"` (how
+long the step should take) and `"complexity"`. Steps that run side by side share a `"parallel_group"`
+(an id, on the step or on the link into it), and a ui step's `"match_keys"` (`id`, `section`,
+`routes`, `pages`) tie web clicks and page views to it; neither is sent in masked sharing.
 
 Check the setup, then send the app map once (`anosys-map.json` in your repository lists the app's steps and how they connect; your app never reads it):
 

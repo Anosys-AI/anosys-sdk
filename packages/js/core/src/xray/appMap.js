@@ -9,6 +9,13 @@ const { EDGE_TYPES, LAYER_TYPES, NODE_TYPES, buildRecord, mask, stepAttributes }
 const { maskKeyFor, serviceVersion } = require('./runtime.js');
 
 const SHARING = ['full', 'structure', 'masked'];
+// where outside input enters, what checks it, what it must not reach unchecked
+const ROLES = ['source', 'guard', 'sink'];
+const LIMITS = [['budget_ms', 86400000], ['complexity', 10000]];
+// how web clicks and page views find a ui step: its data-anosys-id, section, route templates, page paths
+const MATCH_TEXT = ['id', 'section'];
+const MATCH_LISTS = ['routes', 'pages'];
+const MATCH_MAX = 512; // characters of the JSON sent
 const MAX_ROWS = 5000; // the console reads this many
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const APP_ID = /^[A-Za-z0-9_.:+/-]{1,128}$/;
@@ -20,6 +27,21 @@ class MapError extends Error {
 const isId = (v) => typeof v === 'string' && ID.test(v);
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const given = (v) => v !== null && v !== undefined;
+
+const isText = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128;
+
+/** A step's match_keys as compact JSON with sorted keys, or null when they are not valid. */
+function matchKeysOf(value) {
+  if (!isObject(value) || !Object.keys(value).length) return null;
+  const out = {};
+  for (const key of Object.keys(value).sort()) {
+    const v = value[key];
+    if (MATCH_TEXT.includes(key) && isText(v)) out[key] = v;
+    else if (MATCH_LISTS.includes(key) && Array.isArray(v) && v.length <= 20 && v.every(isText)) out[key] = v;
+    else return null;
+  }
+  return JSON.stringify(out);
+}
 
 /** The map with defaults filled in and repeated links merged. Throws MapError. */
 function validate(data) {
@@ -49,7 +71,24 @@ function validate(data) {
     for (const field of ['signature', 'code_ref']) {
       if (given(step[field]) && typeof step[field] !== 'string') problems.push(`${id}: "${field}" must be text`);
     }
-    steps.set(id, { ...step, workflows: [...new Set(workflows)] });
+    if (given(step.role) && !ROLES.includes(step.role)) problems.push(`${id}: "role" must be one of ${ROLES.join(', ')}`);
+    for (const [field, most] of LIMITS) {
+      const value = step[field];
+      if (given(value) && !(typeof value === 'number' && value > 0 && value <= most)) {
+        problems.push(`${id}: "${field}" must be a number above 0 and up to ${most}`);
+      }
+    }
+    if (given(step.parallel_group) && !isId(step.parallel_group)) problems.push(`${id}: "parallel_group" must be an id`);
+    let matchKeys = null;
+    if (given(step.match_keys)) {
+      matchKeys = matchKeysOf(step.match_keys);
+      if (matchKeys === null) {
+        problems.push(`${id}: "match_keys" must be an object with id and section (text) and routes and pages (lists of text)`);
+      } else if (matchKeys.length > MATCH_MAX) {
+        problems.push(`${id}: "match_keys" is too long (at most ${MATCH_MAX} characters)`);
+      }
+    }
+    steps.set(id, { ...step, workflows: [...new Set(workflows)], match_keys: matchKeys });
   });
 
   const links = new Map();
@@ -62,6 +101,7 @@ function validate(data) {
     }
     if (given(link.type) && !EDGE_TYPES.has(link.type)) problems.push(`link ${i + 1}: unknown type`);
     if (given(link.condition) && typeof link.condition !== 'string') problems.push(`link ${i + 1}: "condition" must be text`);
+    if (given(link.parallel_group) && !isId(link.parallel_group)) problems.push(`link ${i + 1}: "parallel_group" must be an id`);
     const key = `${from} ${to}`;
     if (from !== to && !links.has(key)) links.set(key, link);
   });
@@ -154,6 +194,14 @@ function records(app, runId = randomUUID()) {
       if (row.link.condition) attributes['anosys.condition'] = row.link.condition.slice(0, 200);
       if (step.signature && !row.extra) attributes['anosys.signature'] = step.signature.slice(0, 300);
       if (step.code_ref && !row.extra && app.sharing === 'full') attributes['anosys.code_ref'] = step.code_ref.slice(0, 300);
+      if (step.match_keys && !row.extra) attributes['anosys.match_keys'] = step.match_keys;
+      const group = row.link.parallel_group ?? (row.extra ? null : step.parallel_group);
+      if (group) attributes['anosys.parallel_group'] = group;
+    }
+    if (!row.extra) { // what the code is for, never what it holds: sent in every sharing mode
+      if (given(step.role)) attributes['anosys.security_role'] = step.role;
+      if (given(step.budget_ms)) attributes['anosys.budget_ms'] = step.budget_ms;
+      if (given(step.complexity)) attributes['anosys.complexity'] = step.complexity;
     }
     for (const [k, v] of Object.entries(identity)) if (k.startsWith('anosys.')) attributes[k] = v;
     attributes['anosys.discovery_seq'] = i + 1;

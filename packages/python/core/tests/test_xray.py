@@ -100,6 +100,30 @@ def test_map_rows_carry_what_the_console_reads(sharing):
         assert not any(word in json.dumps(rows) for word in ("orders", "checkout", "cart"))
 
 
+@pytest.mark.parametrize("sharing", ["full", "structure", "masked"])
+def test_map_parallel_groups_and_match_keys(sharing):
+    case = CASES["map_groups"]
+    rows = _app_map.records(_app_map.validate({**case["file"], "sharing": sharing}), "run-1")
+    keys = ("anosys.parallel_group", "anosys.match_keys")
+    assert [{k: v for k, v in attributes(r).items() if k in keys} for r in rows] == case["attributes"][sharing]
+
+
+@pytest.mark.parametrize("sharing", ["full", "structure", "masked"])
+def test_map_rows_keep_what_the_console_reads_at_metadata(sharing):
+    """ANOSYS_COLLECTION_LEVEL=metadata drops cvs18: the map's fields stay in cvs197."""
+    from anosys_sdk_core.capture import finalize_app_record
+
+    for file in (CASES["map"]["file"], CASES["map_groups"]["file"]):
+        for row in _app_map.records(_app_map.validate({**file, "sharing": sharing}), "run-1"):
+            sent = finalize_app_record(row, "metadata")
+            assert "cvs18" not in sent
+            kept = json.loads(sent["cvs197"])
+            for key, value in attributes(row).items():
+                if key in ("anosys.sharing_mode", "anosys.instrumentation_level"):
+                    continue
+                assert kept.get(key) == str(value), (sharing, key)
+
+
 @pytest.mark.parametrize("case", CASES["bad_maps"], ids=lambda c: c["why"])
 def test_bad_maps(case):
     with pytest.raises(_app_map.MapError) as e:
