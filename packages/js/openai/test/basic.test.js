@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { reassign, assign, BASE_KEY_MAPPING, DEFAULT_STARTING_INDICES } from '../src/mapping.js';
+import { reassign, assign, BASE_KEY_MAPPING, DEFAULT_STARTING_INDICES, OPENAI_KEY_MAPPING, OPENAI_STARTING_INDICES } from '../src/mapping.js';
 import { extractSpanInfo } from '../src/hooks.js';
 import { anosysLogger } from '../src/decorators.js';
 
@@ -58,6 +58,29 @@ describe('hooks.extractSpanInfo', () => {
     assert.equal(result.gen_ai_usage_input_tokens, 112);
     assert.equal(result.gen_ai_usage_output_tokens, 102);
     assert.equal(result.gen_ai_usage_total_tokens, 214);
+  });
+
+  it('puts prompt-cache read tokens in cvn4, as the Claude SDKs do', () => {
+    const cases = [
+      { 'gen_ai.usage.input_tokens.cache_read': 64 }, // traceAI
+      { 'gen_ai.usage.cache_read.input_tokens': 64 }, // GenAI convention
+      { 'llm.token_count.prompt_details.cache_read': 64 }, // OpenInference
+      { 'output.value': JSON.stringify({ id: 'chatcmpl-1', usage: { prompt_tokens_details: { cached_tokens: 64 } } }) },
+      { 'output.value': JSON.stringify({ id: 'resp_1', usage: { input_tokens_details: { cached_tokens: 64 } } }) },
+    ];
+    for (const attributes of cases) {
+      const result = extractSpanInfo({
+        name: 'openai.chat', context: { trace_id: 'abc', span_id: 'def' },
+        attributes: { 'gen_ai.usage.input_tokens': 94, ...attributes },
+      });
+      assert.equal(result.cvn4, 64, JSON.stringify(attributes));
+      assert.equal(result.gen_ai_usage_input_tokens, 94);
+      assert.equal(JSON.parse(result.otel_schema_url)['gen_ai.usage.cache_read.input_tokens'], 'cvn4');
+    }
+    const none = extractSpanInfo({ name: 'openai.chat', context: {}, attributes: { 'gen_ai.usage.input_tokens': 94 } });
+    assert.equal(none.cvn4, undefined);
+    // a dynamic number never takes cvn4 (cvn3 is server.port)
+    assert.deepEqual(reassign({ 'some.count': 3 }, { ...OPENAI_KEY_MAPPING }, { ...OPENAI_STARTING_INDICES }), { cvn5: 3 });
   });
 
   it('infers provider from server.address and system from model on OpenRouter', () => {

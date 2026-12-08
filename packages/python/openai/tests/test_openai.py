@@ -10,6 +10,8 @@ Covers:
 
 import json
 
+import pytest
+
 from anosys_sdk_openai.hooks import (
     deserialize_attributes,
     extract_span_info,
@@ -303,3 +305,29 @@ def test_flat_usage_tokens_not_clobbered_by_nested_subattributes():
     assert data["gen_ai_usage_input_tokens"] == 94
     assert data["gen_ai_usage_output_tokens"] == 43
     assert data["gen_ai_usage_total_tokens"] == 137
+
+
+@pytest.mark.parametrize("attributes", [
+    {"gen_ai.usage.input_tokens.cache_read": 64},  # traceAI
+    {"gen_ai.usage.cache_read.input_tokens": 64},  # GenAI convention
+    {"llm.token_count.prompt_details.cache_read": 64},  # OpenInference
+    {"output.value": json.dumps({"id": "chatcmpl-1", "usage": {"prompt_tokens_details": {"cached_tokens": 64}}})},
+    {"output.value": json.dumps({"id": "resp_1", "usage": {"input_tokens_details": {"cached_tokens": 64}}})},
+])
+def test_cache_read_tokens_land_in_the_claude_slot(attributes):
+    """Cached prompt tokens go to cvn4, as for the Claude SDKs, whatever instrumentation reported them."""
+    span = {"name": "ChatCompletion", "context": {"trace_id": "0x1", "span_id": "0x6"},
+            "attributes": {"gen_ai.usage.input_tokens": 94, **attributes}}
+    data = extract_span_info(span)
+    assert data["cvn4"] == 64 and data["gen_ai_usage_input_tokens"] == 94
+    assert json.loads(data["otel_schema_url"])["gen_ai.usage.cache_read.input_tokens"] == "cvn4"
+
+
+def test_no_cache_read_tokens_leaves_the_slot_empty():
+    from anosys_sdk_core.util.batching import reassign
+
+    data = extract_span_info({"name": "ChatCompletion", "context": {"trace_id": "0x1", "span_id": "0x7"},
+                              "attributes": {"gen_ai.usage.input_tokens": 94}})
+    assert "cvn4" not in data
+    # a dynamic number never takes cvn4 (cvn3 is server.port)
+    assert reassign({"some.count": 3}, dict(OPENAI_KEY_MAPPING), dict(OPENAI_STARTING_INDICES)) == {"cvn5": 3}

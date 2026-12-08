@@ -584,7 +584,8 @@ def extract_otel_span_info(span: ReadableSpan) -> Dict[str, Any]:
         if isinstance(first_item, dict):
             response_id = first_item.get('id')
     
-    assign(variables, 'resp_id', to_str_or_none(response_id))
+    if variables.get('gen_ai.response.id') is None:  # the span's own id comes first
+        assign(variables, 'gen_ai.response.id', to_str_or_none(response_id))
     
     # Raw attributes dump (cvs199)
     variables['raw'] = json.dumps(span_to_dict(span), default=str)

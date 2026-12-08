@@ -1,5 +1,5 @@
 import { setNested } from 'anosys-sdk-core';
-import { assign, reassign, OPENAI_KEY_MAPPING, OPENAI_STARTING_INDICES } from './mapping.js';
+import { assign, reassign, CACHE_READ_KEYS, OPENAI_KEY_MAPPING, OPENAI_STARTING_INDICES } from './mapping.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -258,6 +258,19 @@ export function extractSpanInfo(span) {
   assign(variables, 'gen_ai.usage.input_tokens',  inputTokens);
   assign(variables, 'gen_ai.usage.output_tokens', outputTokens);
   assign(variables, 'gen_ai.usage.total_tokens',  totalTokens);
+
+  // Prompt-cache read tokens: from the span, else from the response's usage
+  let outputValue = attrs.output?.value;
+  if (typeof outputValue === 'string') {
+    try { outputValue = JSON.parse(outputValue); } catch { outputValue = null; }
+  }
+  const responseUsage = (outputValue && typeof outputValue === 'object' && outputValue.usage) || {};
+  const cacheRead = pickTokenCount(
+    ...CACHE_READ_KEYS.map((key) => raw[key]),
+    responseUsage.prompt_tokens_details?.cached_tokens,
+    responseUsage.input_tokens_details?.cached_tokens,
+  );
+  assign(variables, 'gen_ai.usage.cache_read.input_tokens', cacheRead);
 
   // Messages and content
   function flattenMessages(msgs) {

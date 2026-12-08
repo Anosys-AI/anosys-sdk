@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from anosys_sdk_core.util.json import dig, set_nested, to_str_or_none
 from anosys_sdk_core.util.batching import assign, reassign
-from anosys_sdk_openai.mapping import OPENAI_KEY_MAPPING, OPENAI_STARTING_INDICES
+from anosys_sdk_openai.mapping import CACHE_READ_KEYS, OPENAI_KEY_MAPPING, OPENAI_STARTING_INDICES
 
 _HOST_PROVIDERS = {
     "api.openai.com": "openai",
@@ -472,6 +472,18 @@ def extract_span_info(span: Dict) -> Dict[str, Any]:
             assign(variables, 'gen_ai.usage.total_tokens', total_tokens)
         elif input_tokens is not None and output_tokens is not None:
             assign(variables, 'gen_ai.usage.total_tokens', input_tokens + output_tokens)
+
+    # Prompt-cache read tokens: from the span, else from the response's usage
+    response_usage = output_value.get('usage') if isinstance(output_value, dict) else None
+    if not isinstance(response_usage, dict):
+        response_usage = {}
+    cache_read = _pick_token_count(
+        *(raw_attributes.get(key) for key in CACHE_READ_KEYS),
+        dig(response_usage, 'prompt_tokens_details', 'cached_tokens'),
+        dig(response_usage, 'input_tokens_details', 'cached_tokens'),
+    )
+    if cache_read is not None:
+        assign(variables, 'gen_ai.usage.cache_read.input_tokens', cache_read)
     
     # Input messages
     input_messages = None
@@ -603,9 +615,6 @@ def extract_span_info(span: Dict) -> Dict[str, Any]:
     # Resource
     assign(variables, 'otel_resource', json.dumps(dig(span, 'resource', 'attributes'), default=str))
     assign(variables, 'from_source', _resolve_source_tag(provider_name, system_name, server_addr, "openAI_Python_Telemetry"))
-    
-    # Response ID
-    assign(variables, 'resp_id', to_str_or_none(response_id))
     
     # Streaming
     is_streaming = invocation_params.get('stream', False) if isinstance(invocation_params, dict) else False

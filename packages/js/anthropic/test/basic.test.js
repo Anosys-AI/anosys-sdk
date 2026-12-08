@@ -77,7 +77,9 @@ describe('extractGenAiSpanInfo', () => {
     assert.equal(out.gen_ai_system, 'anthropic');
     assert.equal(out.cvs19, 'LLM');
     assert.deepEqual(JSON.parse(out.gen_ai_response_finish_reasons), ['end_turn']);
-    assert.equal(out.otel_status_message, 'msg_1');
+    // the response id is an id, not a status message: errors read otel_status_message
+    assert.equal(out.gen_ai_response_id, 'msg_1');
+    assert.equal(out.otel_status_message, undefined);
   });
 
   it('normalises usage into the cache slots', () => {

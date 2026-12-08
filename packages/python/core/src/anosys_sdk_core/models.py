@@ -32,7 +32,7 @@ BASE_KEY_MAPPING: Dict[str, str] = {
     # Status
     "status": "otel_status",
     "status_code": "otel_status_code",
-    "resp_id": "otel_status_message",
+    "resp_id": "gen_ai_response_id",
     
     # Resources
     "otel_resource": "otel_resource",

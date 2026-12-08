@@ -41,7 +41,7 @@
 | `kind` | `otel_kind` | Trace IDs | Span kind |
 | `status` | `otel_status` | Status | Full status object |
 | `status_code` | `otel_status_code` | Status | Status code |
-| `resp_id` | `otel_status_message` | Status | Response ID / status message |
+| `resp_id` | `gen_ai_response_id` | Status | Response ID (an alias of `gen_ai.response.id`; `otel_status_message` is left for status and error text) |
 | `otel_resource` | `otel_resource` | Resources | Resource attributes JSON |
 | `gen_ai.system` | `gen_ai_system` | Gen AI General | e.g. "openai" |
 | `gen_ai.provider.name` | `gen_ai_provider_name` | Gen AI General | Provider name |
@@ -112,10 +112,17 @@
 ## 2. OpenAI Python/JS Mapping
 
 **Python:** `packages/python/openai/src/anosys_sdk_openai/mapping.py`
-→ Simply copies `BASE_KEY_MAPPING` with no additions.
-
 **JS:** `packages/js/openai/src/mapping.js`
-→ Copies `BASE_KEY_MAPPING` (which includes the JS-only extras above).
+→ `BASE_KEY_MAPPING` plus one fixed slot, the same as the Claude SDKs and the Claude Code hook:
+
+| Key | CVS Variable | Notes |
+|---|---|---|
+| `gen_ai.usage.cache_read.input_tokens` | `cvn4` | Prompt-cache read tokens (OpenAI `cached_tokens`) |
+
+Read from, first found: `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.input_tokens.cache_read`,
+`gen_ai.usage.cache_read_input_tokens`, `gen_ai.usage.cache_read_tokens`,
+`llm.token_count.prompt_details.cache_read`, then the response's `usage.prompt_tokens_details.cached_tokens`
+or `usage.input_tokens_details.cached_tokens`. Dynamic numbers skip `cvn4`.
 
 ### Fields populated by `extract_span_info()` (hooks.py / hooks.js)
 

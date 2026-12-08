@@ -258,7 +258,6 @@ def extract_genai_span_info(
     assign(variables, "gen_ai.response.id", to_str_or_none(response_id))
     assign(variables, "gen_ai.response.finish_reasons", list(finish_reasons) if finish_reasons else None)
     assign(variables, "gen_ai.output.type", to_str_or_none(attributes.get("gen_ai.output.type")))
-    assign(variables, "resp_id", to_str_or_none(response_id))
 
     # Usage. gen_ai.usage.input_tokens is the full prompt (cache reads/writes
     # included), matching the OpenAI meaning of prompt tokens.

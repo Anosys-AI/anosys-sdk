@@ -77,7 +77,8 @@ def test_chat_span_base_fields():
     assert out["cvs19"] == "LLM"
     assert out["gen_ai_request_model"] == "claude-sonnet-4-5"
     assert json.loads(out["gen_ai_response_finish_reasons"]) == ["end_turn"]
-    assert out["otel_status_message"] == "msg_1"
+    # the response id is an id, not a status message: errors read otel_status_message
+    assert out["gen_ai_response_id"] == "msg_1" and "otel_status_message" not in out
 
 
 def test_chat_span_usage_and_cache_slots():

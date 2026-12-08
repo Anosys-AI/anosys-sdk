@@ -234,7 +234,6 @@ export function extractGenAiSpanInfo(span, {
   assign(variables, 'gen_ai.response.id', toStrOrNull(responseId));
   assign(variables, 'gen_ai.response.finish_reasons', finishReasons?.length ? [...finishReasons] : null);
   assign(variables, 'gen_ai.output.type', toStrOrNull(attributes['gen_ai.output.type']));
-  assign(variables, 'resp_id', toStrOrNull(responseId));
 
   // Usage. gen_ai.usage.input_tokens is the full prompt (cache reads/writes
   // included), matching the OpenAI meaning of prompt tokens.
