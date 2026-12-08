@@ -9,6 +9,24 @@
 
 # Release notes
 
+## Anosys.ai SDK 2.3.1 — December 2026
+
+Fixes so xRay works fully at the `metadata` collection level, where no prompt or answer text is recorded.
+Publish `anosys-sdk-core` 2.3.1 first: the packages below need it.
+
+- **xRay keeps its structure fields at every collection level** (`anosys-sdk-core`). Fault tests, outcomes, conditions, map roles, budgets, sizes and loop counts, HTTP status codes, and prompt and schema names are kept as short values, so xRay checks no longer go quiet at `metadata`.
+- **Prompt fingerprints without prompt text** (`anosys-sdk-core`). Model calls carry a one-way hash of the prompt and of the system prompt, plus the input length, so repeated and oversized prompts are found without recording what they say.
+- **The app map takes `role`, `budget_ms`, `complexity`, `parallel_group` and `match_keys`** (`anosys-sdk-core`).
+- **Provider response ids are no longer reported as error messages** (OpenAI, OpenAI Agents, Anthropic). They are kept as the response id.
+- **Cached input tokens from OpenAI are recorded** (`anosys-sdk-openai`).
+
+| Package | Python | JavaScript |
+| --- | --- | --- |
+| Core | `anosys-sdk-core` 2.3.1 | `anosys-sdk-core` 2.3.1 |
+| OpenAI | `anosys-sdk-openai` 1.3.1 | `anosys-sdk-openai` 1.3.1 |
+| OpenAI Agents | `anosys-sdk-openai-agents` 1.3.1 | `anosys-sdk-openai-agents` 1.3.1 |
+| Anthropic | `anosys-sdk-anthropic` 1.2.1 | `anosys-sdk-anthropic` 1.2.1 |
+
 ## Anosys.ai SDK 2.3.0 — December 2026
 
 Publish `anosys-sdk-core` 2.3.0 first: the packages below need its new functions.
