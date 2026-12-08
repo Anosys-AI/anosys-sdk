@@ -9,6 +9,12 @@
 
 # Release notes
 
+## Anosys.ai SDK 2.3.2 — December 2026
+
+- **Prompt fingerprints use your encryption keys** (`anosys-sdk-core`, Python and JavaScript). With `ANOSYS_ENCRYPTION_KEY` set, the one-way fingerprints of the prompt and system instructions are keyed with the same passphrase and workspace salt as field encryption, so only your team can match a prompt against them. Repeated prompts are still found. Without a key they stay plain SHA-256.
+
+Upgrade `anosys-sdk-core` to 2.3.2; the OpenAI, OpenAI Agents and Anthropic integrations 1.3.1 and 1.2.1 already accept it.
+
 ## Anosys.ai SDK 2.3.1 — December 2026
 
 Fixes so xRay works fully at the `metadata` collection level, where no prompt or answer text is recorded.

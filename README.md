@@ -197,7 +197,7 @@ Details: [content controls and encryption](docs/DATA_CONTROLS.md). Column refere
 
 | Package | Version | Install |
 | --- | --- | --- |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/anosys-dark.svg"><img src="assets/logos/anosys-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-core](packages/python/core) | 2.3.1 | `pip install anosys-sdk-core` |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/anosys-dark.svg"><img src="assets/logos/anosys-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-core](packages/python/core) | 2.3.2 | `pip install anosys-sdk-core` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/openai-dark.svg"><img src="assets/logos/openai-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-openai](packages/python/openai) | 1.3.1 | `pip install anosys-sdk-openai` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/openai-dark.svg"><img src="assets/logos/openai-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-openai-agents](packages/python/openai_agents) | 1.3.1 | `pip install anosys-sdk-openai-agents` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/anthropic-dark.svg"><img src="assets/logos/anthropic-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-anthropic](packages/python/anthropic) | 1.2.1 | `pip install anosys-sdk-anthropic` |
@@ -210,7 +210,7 @@ Details: [content controls and encryption](docs/DATA_CONTROLS.md). Column refere
 
 | Package | Version | Install |
 | --- | --- | --- |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/anosys-dark.svg"><img src="assets/logos/anosys-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-core](packages/js/core) | 2.3.1 | `npm install anosys-sdk-core` |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/anosys-dark.svg"><img src="assets/logos/anosys-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-core](packages/js/core) | 2.3.2 | `npm install anosys-sdk-core` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/openai-dark.svg"><img src="assets/logos/openai-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-openai](packages/js/openai) | 1.3.1 | `npm install anosys-sdk-openai openai` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/openai-dark.svg"><img src="assets/logos/openai-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-openai-agents](packages/js/openai-agents) | 1.3.1 | `npm install anosys-sdk-openai-agents @openai/agents` |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logos/anthropic-dark.svg"><img src="assets/logos/anthropic-light.svg" width="16" height="16" alt=""></picture>&nbsp;[anosys-sdk-anthropic](packages/js/anthropic) | 1.2.1 | `npm install anosys-sdk-anthropic @anthropic-ai/sdk` |
