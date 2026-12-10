@@ -395,7 +395,7 @@ describe('anosys-xray command', () => {
     assert.equal(calls.requestModel('not json "model"'), null);
     assert.deepEqual(calls.usageAttributes({ usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 2 }, stop_reason: 'end_turn', model: 'm' }),
       { 'gen_ai.usage.input_tokens': 7, 'gen_ai.usage.output_tokens': 3, 'gen_ai.usage.cache_read.input_tokens': 2, 'gen_ai.response.model': 'm', 'gen_ai.response.finish_reasons': ['end_turn'] });
-    assert.deepEqual(calls.usageAttributes({ usage: { total_tokens: 9 } }), { 'gen_ai.usage.input_tokens': 9, 'gen_ai.usage.output_tokens': 0 });
+    assert.deepEqual(calls.usageAttributes({ usage: { total_tokens: 9 } }), { 'gen_ai.usage.input_tokens': 9 });
     assert.deepEqual(calls.usageAttributes({ meta: { billed_units: { input_tokens: 4 } } }), { 'gen_ai.usage.input_tokens': 4 });
     assert.deepEqual(calls.usageAttributes({ usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 6 } }), { 'gen_ai.usage.input_tokens': 5, 'gen_ai.usage.output_tokens': 6 });
   });

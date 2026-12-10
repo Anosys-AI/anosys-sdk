@@ -50,8 +50,8 @@ function usageAttributes(json) {
   if (!json || typeof json !== 'object') return {};
   const u = json.usage ?? json.usageMetadata ?? json.meta?.billed_units ?? {};
   const input = finite(u.input_tokens ?? u.prompt_tokens ?? u.promptTokenCount ?? u.inputTokens ?? u.total_tokens);
-  const output = finite(u.output_tokens ?? u.completion_tokens ?? u.candidatesTokenCount ?? u.outputTokens
-    ?? (u.total_tokens !== undefined && u.prompt_tokens === undefined && u.input_tokens === undefined ? 0 : undefined));
+  // only what the provider reports: embeddings and reranks generate no text, and a made-up 0 reads as an empty answer
+  const output = finite(u.output_tokens ?? u.completion_tokens ?? u.candidatesTokenCount ?? u.outputTokens);
   const cached = finite(u.cache_read_input_tokens ?? u.prompt_tokens_details?.cached_tokens ?? u.cachedContentTokenCount);
   const out = {};
   if (input !== undefined) out['gen_ai.usage.input_tokens'] = input;
