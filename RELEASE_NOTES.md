@@ -9,7 +9,7 @@
 
 # Release notes
 
-## Anosys.ai SDK 2.4.0 — not released
+## Anosys.ai SDK 2.4.0 — December 2026
 
 xRay (`anosys-sdk-core`, Python and JavaScript):
 
@@ -18,6 +18,15 @@ xRay (`anosys-sdk-core`, Python and JavaScript):
 - **Forced-failure runs.** `ANOSYS_FAULT_TEST=1` labels every step of a run whose failures are on purpose (the `anosys.fault_test` field, kept since 2.3.1, is now set for you).
 - **Which thread or task ran a step** (`thread.id`, and the asyncio task in Python), for work that runs in parallel.
 - These values are kept at every collection level.
+- **Steps that report failure in their result.** A step that returns a plain object or dict with `ok: false`, `success: false` or `status` `fail`/`failed`/`error` now ends as failed, with only the error's class or code kept.
+- **Queued work.** `xray.handoff(id)` where work is queued (a job, a message, a scheduled task) and `xray.pickup(id)` in the step that runs it show work that never started and how long work waits. Only a keyed hash of the id is kept.
+- **Background work on purpose.** Links in `anosys-map.json` can use the `spawns_async` type, so work a step starts and does not wait for is not reported as left running.
+- **Model calls over plain HTTP** (JavaScript). Calls to known model providers made with `fetch`, or through your own gateway, are recorded as AI calls with provider, model and token counts. Embeddings and reranks report only the token counts the provider gives.
+- **Bun and Deno** (JavaScript). Outgoing calls are traced, and `doctor` names the runtime instead of the Node.js version it emulates.
+- **No lost records** (JavaScript). Records are no longer dropped while ingestion is slow, and `flush` waits for the send. Steps still open at `process.exit()` end there, and records not sent yet are kept in a private file under `~/.anosys/xray-spool` that the next start sends (`ANOSYS_SPOOL=0` turns this off, `ANOSYS_SPOOL_DIR` moves it).
+- An AI call's provider, model and token counts are kept at the `metadata` collection level.
+
+Upgrade `anosys-sdk-core` to 2.4.0. The OpenAI, OpenAI Agents, Anthropic and Claude Agents integrations already accept it.
 
 ## Anosys.ai SDK 2.3.2 — December 2026
 

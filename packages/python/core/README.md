@@ -114,7 +114,11 @@ except TimeoutError as e:
 
 for page in xray.loop(pages): ...   # how many turns, as one number (and len(pages) as the size)
 xray.measure(size=len(rows))        # or set the size and iterations yourself
+xray.handoff(job.id)                # work queued to run later; call xray.pickup(job.id) in the step that runs it
 ```
+
+A step that returns a plain dict saying it failed (`ok: False`, `success: False`, or `status`
+`fail`/`failed`/`error`) ends as failed, with only the error's class or code kept.
 
 Steps in `anosys-map.json` can also say what they are for: `"role"` (`source` where outside input
 enters, `guard` where it is checked, `sink` where it must not arrive unchecked), `"budget_ms"` (how
@@ -137,7 +141,7 @@ Good to know:
 
 - `init` never raises. With no `ANOSYS_API_KEY`, or with `ANOSYS_ENABLED=false`, nothing is traced and your app runs as before.
 - Set `ANOSYS_DRY_RUN=true` in test suites: everything starts as usual, with or without a key, and nothing is sent.
-- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not; `caught`, `measure` and `loop` add counts and error class names only. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
+- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not; `caught`, `measure` and `loop` add counts and error class names only; `handoff` and `pickup` keep a keyed hash of the id. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
 - AI calls are recorded by the integration for your AI library, at its own collection level. The HTTP request behind one is shown only when it failed, such as a rate limit.
 - Outgoing calls get no extra headers. If your own services call each other and should share a trace, pass `propagate=True` to `init` or set `ANOSYS_PROPAGATE=true`. If your app already propagates with OpenTelemetry, that stays as it is, and HTTP calls are traced only where your own setup does it.
 - Requests are named after their route: `GET /orders/{id}` is `api.orders.get_id`, and `GET /api/v1/orders/{id}` is `api.api_v1_orders.get_id`.
