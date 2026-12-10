@@ -366,6 +366,11 @@ describe('anosys-xray command', () => {
     for (const leak of ['secret text', 'secret answer', 'key=secret', '/v1/embeddings', 'outside']) assert.ok(!text.includes(leak), leak);
   });
 
+  it('keeps every span when the app makes them faster than a slow ingestion takes them', { skip: !OTEL }, async () => {
+    const { result } = await app('flood', [], { SLOW_INGEST: '1500' });
+    assert.deepEqual(result, { made: 6000, got: 6000 });
+  });
+
   it('knows model provider hosts and reads token counts in each provider shape', async () => {
     const calls = await import('../src/xray/fetchCalls.js');
     assert.equal(calls.providerOf('api.voyageai.com'), 'voyage');

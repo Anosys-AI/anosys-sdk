@@ -17,6 +17,7 @@ const server = http.createServer((req, res) => {
     if (req.method === 'POST') { uploads.push(req.headers); records.push(...[].concat(JSON.parse(body))); } else calls.push(req.headers);
     res.setHeader('connection', 'close');
     if (req.url.includes('busy')) res.statusCode = 429;
+    if (process.env.SLOW_INGEST && req.method === 'POST') return setTimeout(() => res.end('ok'), Number(process.env.SLOW_INGEST));
     res.end('ok');
   });
 });
@@ -120,6 +121,20 @@ const scenarios = {
     await call('/v1/embeddings', 'outside');
     await new Promise((done) => { setTimeout(done, 50); });
     return answers.map((a) => a.model);
+  },
+
+  async flood({ xray }) { // many steps at once while ingestion answers slowly: nothing may be lost
+    const leaf = xray.step('fn.flood.leaf', async () => {});
+    const query = xray.step('fn.flood.query', async () => { for (let i = 0; i < 24; i++) await leaf(); });
+    let made = 0;
+    for (let round = 0; round < 20; round++) {
+      await Promise.all(Array.from({ length: 12 }, () => { made += 25; return query(); }));
+      await new Promise((done) => { setTimeout(done, 100); });
+    }
+    await xray.flush(20000);
+    const got = records.filter((r) => String(r.otel_name).startsWith('fn.flood')).length;
+    records.length = 0; // a short line to print
+    return { made, got };
   },
 
   async exit({ xray }) { xray.decision('fn.a.b', 'yes'); return null; }, // nothing flushed by hand
