@@ -345,9 +345,9 @@ describe('xray in an app', { skip: !OTEL }, () => {
     assert.deepEqual(records.map((r) => [r.otel_name, r.otel_parent_span_id]), [['fn.a.inner', undefined]]);
   });
 
-  it('a step cut off by process.exit() is kept on disk and sent by the next start', { skip: !OTEL }, async () => {
+  it('with ANOSYS_SPOOL=1, a step cut off by process.exit() is kept on disk and sent by the next start', { skip: !OTEL }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-spool-'));
-    const env = { ANOSYS_SPOOL_DIR: dir, SLOW_INGEST: '60000' };
+    const env = { ANOSYS_SPOOL: '1', ANOSYS_SPOOL_DIR: dir, SLOW_INGEST: '60000' };
     const first = await run('xray.app.cjs', ['hardexit'], env);
     assert.equal(first.code, 3);
     const files = fs.readdirSync(dir);
@@ -358,12 +358,16 @@ describe('xray in an app', { skip: !OTEL }, () => {
     assert.ok(job && spooled.some((r) => r.otel_name === 'fn.a.part'), JSON.stringify(spooled.map((r) => r.otel_name)));
     assert.equal(job.otel_status_code, 'ERROR');
     assert.match(job.cvs197, /"anosys.ended_by":"process_exit"/);
-    const { records } = await app('spooled', [], { ANOSYS_SPOOL_DIR: dir });
+    const { records } = await app('spooled', [], { ANOSYS_SPOOL: '1', ANOSYS_SPOOL_DIR: dir });
     assert.deepEqual(records.map((r) => r.otel_name).sort(), ['api.cli.job', 'fn.a.part']);
     assert.deepEqual(fs.readdirSync(dir), []);
     const off = await run('xray.app.cjs', ['hardexit'], { ...env, ANOSYS_SPOOL: '0' });
     assert.equal(off.code, 3);
     assert.deepEqual(fs.readdirSync(dir), []);
+    const { ANOSYS_SPOOL: _unset, ...byDefault } = env;
+    const dflt = await run('xray.app.cjs', ['hardexit'], byDefault);
+    assert.equal(dflt.code, 3);
+    assert.deepEqual(fs.readdirSync(dir), [], 'nothing is written to disk unless ANOSYS_SPOOL=1');
   });
 
   it('sends what is queued when the process ends', async () => {

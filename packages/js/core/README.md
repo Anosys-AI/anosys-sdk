@@ -87,8 +87,8 @@ xray.handoff(job.id);                // work queued to run later; call xray.pick
 A step that returns a plain object saying it failed (`ok: false`, `success: false`, or `status`
 `fail`/`failed`/`error`) ends as failed, with only the error's class or code kept. If the process
 ends with `process.exit()` while steps are still open, they end there (marked as cut off by the exit)
-and what was not sent yet is kept in a private file under `~/.anosys/xray-spool` that the app's next
-start sends (`ANOSYS_SPOOL=0` turns this off, `ANOSYS_SPOOL_DIR` moves it).
+and with `ANOSYS_SPOOL=1` what was not sent yet is kept in a private file under `~/.anosys/xray-spool`
+that the app's next start sends (off by default; `ANOSYS_SPOOL_DIR` moves it).
 
 Steps in `anosys-map.json` can also say what they are for: `"role"` (`source` where outside input
 enters, `guard` where it is checked, `sink` where it must not arrive unchecked), `"budget_ms"` (how

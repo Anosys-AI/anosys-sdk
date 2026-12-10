@@ -9,6 +9,11 @@
 
 # Release notes
 
+## Anosys.ai SDK 2.4.1 — December 2026
+
+- **Nothing written to disk by default** (JavaScript `anosys-sdk-core`). Keeping records that a `process.exit()` cut off, for the app's next start, is now opt-in: set `ANOSYS_SPOOL=1` to turn it on (`ANOSYS_SPOOL_DIR` moves it). In 2.4.0 it was on by default.
+- Python `anosys-sdk-core` 2.4.1 has no changes; its version matches JavaScript.
+
 ## Anosys.ai SDK 2.4.0 — December 2026
 
 xRay (`anosys-sdk-core`, Python and JavaScript):
@@ -23,7 +28,7 @@ xRay (`anosys-sdk-core`, Python and JavaScript):
 - **Background work on purpose.** Links in `anosys-map.json` can use the `spawns_async` type, so work a step starts and does not wait for is not reported as left running.
 - **Model calls over plain HTTP** (JavaScript). Calls to known model providers made with `fetch`, or through your own gateway, are recorded as AI calls with provider, model and token counts. Embeddings and reranks report only the token counts the provider gives.
 - **Bun and Deno** (JavaScript). Outgoing calls are traced, and `doctor` names the runtime instead of the Node.js version it emulates.
-- **No lost records** (JavaScript). Records are no longer dropped while ingestion is slow, and `flush` waits for the send. Steps still open at `process.exit()` end there, and records not sent yet are kept in a private file under `~/.anosys/xray-spool` that the next start sends (`ANOSYS_SPOOL=0` turns this off, `ANOSYS_SPOOL_DIR` moves it).
+- **No lost records** (JavaScript). Records are no longer dropped while ingestion is slow, and `flush` waits for the send. Steps still open at `process.exit()` end there, and records not sent yet are kept in a private file under `~/.anosys/xray-spool` that the next start sends (`ANOSYS_SPOOL=0` turns this off, `ANOSYS_SPOOL_DIR` moves it; off by default from 2.4.1).
 - An AI call's provider, model and token counts are kept at the `metadata` collection level.
 
 Upgrade `anosys-sdk-core` to 2.4.0. The OpenAI, OpenAI Agents, Anthropic and Claude Agents integrations already accept it.

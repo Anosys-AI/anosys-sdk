@@ -106,11 +106,11 @@ function hostOf(url) {
 /**
  * Where records this app could not send before exiting wait for its next start: one private
  * file per process, named after the app and the key, so another app or key never sends them.
- * ANOSYS_SPOOL=0 turns it off; ANOSYS_SPOOL_DIR moves it.
+ * Off unless ANOSYS_SPOOL=1 (the SDK writes nothing to disk by default); ANOSYS_SPOOL_DIR moves it.
  */
 function spoolFile(resource) {
   try {
-    if (/^(0|false|off|no)$/i.test(process.env.ANOSYS_SPOOL || '')) return null;
+    if (!/^(1|true|on|yes)$/i.test(process.env.ANOSYS_SPOOL || '')) return null;
     const crypto = require('node:crypto');
     const path = require('node:path');
     const dir = process.env.ANOSYS_SPOOL_DIR || path.join(require('node:os').homedir(), '.anosys', 'xray-spool');
