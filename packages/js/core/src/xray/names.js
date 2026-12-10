@@ -84,6 +84,11 @@ function routeId(method, template) {
 }
 
 /** One span as an AnoSys record (the same columns every AnoSys exporter writes). Times in ms, ids in hex. */
+const AI_CALL_KEYS = [
+  'gen_ai.operation.name', 'gen_ai.provider.name', 'gen_ai.system', 'gen_ai.request.model', 'gen_ai.response.model',
+  'gen_ai.response.finish_reasons', 'gen_ai.usage.input_tokens', 'gen_ai.usage.output_tokens',
+];
+
 function buildRecord({ name, traceId, spanId, parentId, start, end, attributes, resource, status = 'OK', kind = 'INTERNAL' }) {
   const data = {
     otel_record_type: 'AnoSys Trace',
@@ -101,6 +106,10 @@ function buildRecord({ name, traceId, spanId, parentId, start, end, attributes, 
     status_code: status,
     'server.address': attributes['server.address'] || attributes['net.peer.name'],
     'error.type': attributes['error.type'],
+    // an AI call's operation, provider, model and token counts have columns of their own, so they
+    // stay at the metadata level, where the attributes (content) are left out
+    ...Object.fromEntries(AI_CALL_KEYS.filter((k) => attributes[k] !== undefined && attributes[k] !== null)
+      .map((k) => [k, Array.isArray(attributes[k]) ? JSON.stringify(attributes[k]) : attributes[k]])),
     'service.name': resource['service.name'] || 'unknown_service',
     attributes: JSON.stringify(attributes),
     otel_resource: JSON.stringify(resource),

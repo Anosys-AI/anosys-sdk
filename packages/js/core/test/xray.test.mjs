@@ -371,6 +371,18 @@ describe('anosys-xray command', () => {
     assert.deepEqual(result, { made: 6000, got: 6000 });
   });
 
+  it('keeps an AI call\'s provider, model and tokens at the metadata level, without its content', { skip: !OTEL }, async () => {
+    const { records } = await app('aicalls', [], { ANOSYS_AI_HOSTS: '127.0.0.1=testai', ANOSYS_COLLECTION_LEVEL: 'metadata' });
+    const chat = records.find((r) => r.gen_ai_operation_name === 'chat');
+    assert.ok(chat, JSON.stringify(records.map((r) => r.otel_name)));
+    assert.equal(chat.gen_ai_provider_name, 'testai');
+    assert.equal(chat.gen_ai_request_model, 'chat-1');
+    assert.equal(chat.gen_ai_response_model, 'chat-1-0301');
+    assert.equal(Number(chat.gen_ai_usage_input_tokens), 10);
+    assert.equal(Number(chat.gen_ai_usage_output_tokens), 5);
+    assert.ok(!JSON.stringify(records).includes('secret'));
+  });
+
   it('knows model provider hosts and reads token counts in each provider shape', async () => {
     const calls = await import('../src/xray/fetchCalls.js');
     assert.equal(calls.providerOf('api.voyageai.com'), 'voyage');
