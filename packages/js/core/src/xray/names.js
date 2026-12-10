@@ -14,7 +14,7 @@ const NODE_TYPES = new Set([
   'parallel_fork', 'parallel_join', 'retry_wrapper', 'external_api', 'db', 'cache', 'queue', 'storage', 'terminal',
 ]);
 const EDGE_TYPES = new Set([
-  'invokes', 'awaits', 'spawns_parallel', 'joins', 'reads', 'writes', 'retries', 'falls_back_to', 'on_error',
+  'invokes', 'awaits', 'spawns_parallel', 'spawns_async', 'joins', 'reads', 'writes', 'retries', 'falls_back_to', 'on_error',
   'conditional', 'delegates', 'selects_tool', 'navigates',
 ]);
 const MAX_ID = 128;

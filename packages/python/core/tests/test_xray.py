@@ -767,3 +767,9 @@ def test_map_command(run, server, tmp_path):
     target.write_text(json.dumps({"version": 1}))
     code, out, _ = run(None, "map")
     assert code == 1 and 'FIX   "app_id" is missing' in out
+
+
+def test_background_work_can_be_declared_with_the_spawns_async_edge():
+    from anosys_sdk_core.xray import _names
+    assert _names.step_attributes("fn.index.embed", edge="spawns_async")["anosys.edge_type"] == "spawns_async"
+    assert _names.step_attributes("fn.index.embed", edge="later")["anosys.edge_type"] == "invokes"

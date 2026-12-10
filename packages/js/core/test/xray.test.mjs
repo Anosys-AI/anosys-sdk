@@ -47,6 +47,11 @@ describe('xray shared cases', () => {
     for (const c of CASES.ids) assert.equal(names.cleanId(c.value), c.expected);
   });
 
+  it('background work can be declared with the spawns_async edge', () => {
+    assert.equal(names.stepAttributes('fn.index.embed', { edge: 'spawns_async' })['anosys.edge_type'], 'spawns_async');
+    assert.equal(names.stepAttributes('fn.index.embed', { edge: 'later' })['anosys.edge_type'], 'invokes');
+  });
+
   for (const [sharing, expected] of Object.entries(CASES.map.rows)) {
     it(`map rows (${sharing}) carry what the console reads`, () => {
       const rows = appMap.records(appMap.validate({ ...CASES.map.file, sharing }), 'run-1');
