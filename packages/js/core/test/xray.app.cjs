@@ -138,6 +138,11 @@ const scenarios = {
   },
 
   async exit({ xray }) { xray.decision('fn.a.b', 'yes'); return null; }, // nothing flushed by hand
+  async hardexit({ xray }) { // process.exit() in the middle of a step, as CLIs do on failure
+    process.on('exit', () => console.log(JSON.stringify({ result: 'exited' })));
+    xray.step('api.cli.job', () => { xray.step('fn.a.part', () => 1)(); process.exit(3); })();
+  },
+  async spooled() { return null; }, // a later start of the same app
 
   async logger({ xray, base }) { // another AnoSys span under a span that nobody sends
     const { trace } = require('@opentelemetry/api');

@@ -20,7 +20,7 @@ const VERSION_VARS = ['ANOSYS_SERVICE_VERSION', 'GIT_SHA', 'GIT_COMMIT', 'SOURCE
 const INSTALL = 'npm install @opentelemetry/api@1.9 @opentelemetry/sdk-trace-node@2';
 const INSTALL_CLIENTS = 'npm install @opentelemetry/instrumentation-http@0.223 @opentelemetry/instrumentation-undici@0.33';
 
-const state = { tracer: null, processor: null, maskKey: null };
+const state = { tracer: null, processor: null, maskKey: null, open: new Set() }; // open: steps not ended yet
 const told = new Set();
 
 const env = (name) => String(process.env[name] || '').trim();
@@ -117,6 +117,10 @@ function setUp(resource, propagate) {
     exporter.closing();
     processor.forceFlush().catch(() => {}).then(() => exporter.reopen()); // something else may keep the process going
   });
+  process.once('exit', (code) => { // process.exit() skips beforeExit: the run's own steps would be lost
+    for (const scope of [...state.open]) endScope(scope, { failed: code !== 0, attributes: { 'anosys.ended_by': 'process_exit' } });
+    processor.exitNow?.();
+  });
   enableInstrumentations(provider);
   // model calls over plain HTTP, and every outgoing call where fetch is not undici (Bun, Deno)
   const { instrumentFetch } = require('./fetchCalls.js');
@@ -149,13 +153,16 @@ function openScope(name, attributes, server = false) {
       if (attributes['anosys.workflow_id']) attributes['anosys.workflow_id'] = shown(attributes['anosys.workflow_id'], true);
     }
     const span = state.tracer.startSpan(name, { attributes, kind: server ? 1 : 0 });
-    return { span, run: api.context.with.bind(api.context, api.trace.setSpan(api.context.active(), span)) };
+    const scope = { span, run: api.context.with.bind(api.context, api.trace.setSpan(api.context.active(), span)) };
+    state.open.add(scope);
+    return scope;
   } catch { return null; }
 }
 
 /** Close the span. Only the class of `error` is kept, never its message. */
 function endScope(scope, { error = null, failed = false, attributes = {} } = {}) {
   try {
+    if (!state.open.delete(scope)) return; // ended already (at exit, or twice)
     for (const [key, value] of Object.entries(attributes)) {
       if (value !== null && value !== undefined) scope.span.setAttribute(key, value);
     }

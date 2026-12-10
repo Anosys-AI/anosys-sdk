@@ -25,6 +25,8 @@ const BATCH_SIZE = 512;
 const PARALLEL = 4; // requests at once while the queue drains
 const TIMEOUT = 4; // seconds for one request to AnoSys
 const EXIT_SECONDS = 3; // at most this long to send what is queued when the process ends
+const SPOOL_MAX_BYTES = 5 * 1024 * 1024; // what is kept on disk for the next start, at most
+const SPOOL_MAX_AGE_MS = 24 * 3600 * 1000;
 const SERVER = 1; // OpenTelemetry SpanKind
 const CLIENT = 2;
 const CONSUMER = 4;
@@ -101,6 +103,22 @@ function hostOf(url) {
   try { return new URL(String(url)).hostname; } catch { return ''; }
 }
 
+/**
+ * Where records this app could not send before exiting wait for its next start: one private
+ * file per process, named after the app and the key, so another app or key never sends them.
+ * ANOSYS_SPOOL=0 turns it off; ANOSYS_SPOOL_DIR moves it.
+ */
+function spoolFile(resource) {
+  try {
+    if (/^(0|false|off|no)$/i.test(process.env.ANOSYS_SPOOL || '')) return null;
+    const crypto = require('node:crypto');
+    const path = require('node:path');
+    const dir = process.env.ANOSYS_SPOOL_DIR || path.join(require('node:os').homedir(), '.anosys', 'xray-spool');
+    const owner = crypto.createHash('sha256').update(`${resource['anosys.app_id'] || ''}|${process.env.ANOSYS_API_KEY || ''}`).digest('hex').slice(0, 16);
+    return path.join(dir, `${owner}-${process.pid}.jsonl`);
+  } catch { return null; }
+}
+
 /** Sends steps, requests and client calls in batches. */
 class XrayExporter {
   constructor(resource) {
@@ -115,6 +133,54 @@ class XrayExporter {
     this._pumping = false;
     this.dropped = 0; // records left out because the queue was full
     this._toldAt = 0;
+    this._inflight = [];
+    this._spool = spoolFile(resource);
+    this._takeSpool();
+  }
+
+  /** Records an earlier run of this app kept on disk because it exited before sending them. */
+  _takeSpool() {
+    if (!this._spool) return;
+    const fs = require('node:fs');
+    try {
+      const dir = require('node:path').dirname(this._spool);
+      const prefix = require('node:path').basename(this._spool).replace(/-\d+\.jsonl$/, '-');
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.startsWith(prefix) || !name.endsWith('.jsonl')) continue;
+        const file = require('node:path').join(dir, name);
+        try {
+          if (Date.now() - fs.statSync(file).mtimeMs < SPOOL_MAX_AGE_MS) {
+            for (const line of fs.readFileSync(file, 'utf8').split('\n')) if (line) this._waiting.push(JSON.parse(line));
+          }
+        } catch { /* a damaged file is dropped */ }
+        try { fs.unlinkSync(file); } catch { /* another process took it */ }
+      }
+      this._trim();
+    } catch { /* no spool yet */ }
+  }
+
+  /**
+   * The process is exiting now (process.exit, or the end of the event loop): nothing async can run.
+   * Spans still open end here, marked as cut off by the exit, and every record not sent yet is
+   * written to a private file that the next start of the same app sends.
+   */
+  exitNow(pending = []) {
+    try {
+      if (pending.length) withoutSession(() => this._queue(pending));
+      if (this._inflight?.length) { this._waiting = this._inflight.concat(this._waiting); this._inflight = []; }
+      if (!this._spool || !this._waiting.length) return;
+      const fs = require('node:fs');
+      let size = 0;
+      const lines = [];
+      for (let i = this._waiting.length - 1; i >= 0 && size < SPOOL_MAX_BYTES; i--) { // newest first
+        const line = JSON.stringify(this._waiting[i]);
+        size += line.length + 1;
+        lines.push(line);
+      }
+      fs.mkdirSync(require('node:path').dirname(this._spool), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(this._spool, lines.reverse().join('\n') + '\n', { mode: 0o600 });
+      this._waiting = [];
+    } catch { /* telemetry only */ }
   }
 
   export(spans, done) {
@@ -167,11 +233,13 @@ class XrayExporter {
       const timeout = this._deadline ? Math.min(TIMEOUT, Math.max(0.5, (this._deadline - now) / 1000)) : TIMEOUT;
       this._url = this._url || await resolveApiKey(null, timeout * 1000);
       const records = this._waiting.splice(0, BATCH_SIZE * PARALLEL);
+      this._inflight = records; // kept for the exit spool until the answer comes
       const parts = [];
       for (let i = 0; i < records.length; i += BATCH_SIZE) parts.push(records.slice(i, i + BATCH_SIZE));
       const results = this._url
         ? await Promise.all(parts.map((part) => sendRecords(this._url, part, { timeout, deadline: this._deadline })))
         : [{ retryable: records, pause: null }];
+      this._inflight = [];
       const retryable = results.flatMap((r) => r.retryable);
       if (retryable.length || results.some((r) => r.pause)) { // ingestion is down, or refuses the key: ask less and less often
         this._waiting = retryable.concat(this._waiting); // records made meanwhile stay too
@@ -226,6 +294,9 @@ class XrayProcessor {
     this._xray = exporter;
     this._identity = identity;
     this._modelRequests = new WeakSet(); // HTTP spans inside an AI call
+    this._unsent = new Set(); // ended spans the batch has not handed to the exporter yet
+    const exportBatch = exporter.export.bind(exporter);
+    exporter.export = (spans, done) => { for (const span of spans) this._unsent.delete(span); exportBatch(spans, done); };
     this._batch = new BatchSpanProcessor(exporter, {
       maxQueueSize: SPAN_QUEUE_SIZE, scheduledDelayMillis: 2000, maxExportBatchSize: BATCH_SIZE,
     });
@@ -262,9 +333,11 @@ class XrayProcessor {
     try {
       // the AI call itself is recorded; a failure may be a retry it hides
       if (this._modelRequests.has(span) && !failed(span)) skipSpan(span.spanContext().spanId, parentOf(span));
-      else this._batch.onEnd(span);
+      else { this._unsent.add(span); this._batch.onEnd(span); }
     } catch { /* never break the app */ }
   }
+  /** Synchronous last step at process exit: see XrayExporter.exitNow. */
+  exitNow() { const pending = [...this._unsent]; this._unsent.clear(); this._xray.exitNow(pending); }
   // the batch hands spans over at once; sending is done when the exporter's queue is
   forceFlush() { return this._batch.forceFlush().then(() => this._xray.forceFlush()); }
   shutdown() { return this._batch.shutdown().then(() => this._xray.shutdown()); }

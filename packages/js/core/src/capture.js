@@ -63,6 +63,7 @@ const STRUCTURAL_KEYS = [
   'anosys.swallowed_count',
   'anosys.swallowed_type',
   'anosys.reported_failure',
+  'anosys.ended_by',
   'anosys.size',
   'anosys.iterations',
   'anosys.fault_test',
