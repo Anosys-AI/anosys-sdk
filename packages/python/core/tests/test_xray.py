@@ -273,6 +273,31 @@ def test_caught_errors_sizes_and_loops(live):
     assert not any("secret" in s.to_json() for s in live())
 
 
+def test_a_step_whose_result_says_it_failed_ends_as_failed(live):
+    @xray.step("fn.a.lint")
+    def lint():
+        return {"phase": "lint", "status": "fail", "error": {"class": "InternalError", "message": "secret path"}}
+
+    @xray.step("fn.a.fetch")
+    async def fetch():
+        return {"ok": False, "code": "not_found"}
+
+    @xray.step("fn.a.fine")
+    def fine(value):
+        return value
+
+    lint()
+    asyncio.run(fetch())
+    fine({"status": "partial"})
+    fine([{"ok": False}])
+    failed, fetched, partial, listed = live()
+    assert failed.status.status_code.name == "ERROR"
+    assert (failed.attributes["error.type"], failed.attributes["anosys.reported_failure"]) == ("InternalError", True)
+    assert "secret" not in str(dict(failed.attributes))
+    assert (fetched.status.status_code.name, fetched.attributes["error.type"]) == ("ERROR", "not_found")
+    assert partial.status.status_code.name == "OK" and listed.status.status_code.name == "OK"
+
+
 def test_caught_measure_and_loop_do_nothing_when_off():
     xray.caught(ValueError())
     xray.measure(size=1)

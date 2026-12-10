@@ -20,7 +20,7 @@
 
 const { anosysSessionMiddleware } = require('../session.js');
 const { routeTemplate } = require('./express.js');
-const { cleanId, outcomeLabel, routeId, stepAttributes } = require('./names.js');
+const { cleanId, outcomeLabel, reportedFailure, routeId, stepAttributes } = require('./names.js');
 const { caught, loop, measure } = require('./notes.js');
 const { endScope, flush, openScope, shown, start, state, tell } = require('./runtime.js');
 
@@ -85,14 +85,20 @@ function step(nodeId, fn, options) {
       // when someone awaits it, so those go back untouched.
       if (result instanceof Promise && result.constructor === Promise && !Reflect.ownKeys(result).some((k) => typeof k === 'string')) {
         return result.then(
-          (value) => { endScope(scope); return value; },
+          (value) => { endWith(scope, value); return value; },
           (thrown) => { endScope(scope, { error: { thrown } }); throw thrown; },
         );
       }
-      endScope(scope);
+      endWith(scope, result);
       return result;
     },
   });
+}
+
+/** Ends a step that returned: as failed when its result says so (see reportedFailure). */
+function endWith(scope, value) {
+  const failure = reportedFailure(value);
+  endScope(scope, failure ? { failed: true, attributes: failure } : undefined);
 }
 
 /** Which way the code went: a short label such as `'approved'`, never data. */

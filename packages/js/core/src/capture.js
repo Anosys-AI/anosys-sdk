@@ -62,6 +62,7 @@ const STRUCTURAL_KEYS = [
   // xRay 2.4: counts and class names only
   'anosys.swallowed_count',
   'anosys.swallowed_type',
+  'anosys.reported_failure',
   'anosys.size',
   'anosys.iterations',
   'anosys.fault_test',

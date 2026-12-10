@@ -57,6 +57,26 @@ function outcomeLabel(value) {
   return 'other';
 }
 
+const FAILED_STATUS = new Set(['fail', 'failed', 'failure', 'error', 'errored']);
+
+/**
+ * A result that says it failed without throwing: a plain object with `ok: false`,
+ * `success: false` or a `status` of fail/failed/failure/error. Returns the attributes to add
+ * (a class name only, from `error.code`/`error.class`/`error.name` or `code`), or null.
+ */
+function reportedFailure(value) {
+  try {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return null;
+    const status = typeof value.status === 'string' ? value.status.toLowerCase() : '';
+    if (value.ok !== false && value.success !== false && !FAILED_STATUS.has(status)) return null;
+    const e = value.error && typeof value.error === 'object' ? value.error : {};
+    const named = [e.code, e.class, e.name, value.code].find((v) => typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(v));
+    return { 'error.type': named || 'ReportedFailure', 'anosys.reported_failure': true };
+  } catch { return null; }
+}
+
 /** One part of a route template: `{order_id:int}`, `<int:order_id>` and `:order_id(\d+)` are `order_id`. */
 function segment(part) {
   return trim(part
@@ -124,5 +144,5 @@ function buildRecord({ name, traceId, spanId, parentId, start, end, attributes, 
 }
 
 module.exports = {
-  EDGE_TYPES, LAYER_TYPES, NODE_TYPES, buildRecord, cleanId, layerOf, mask, outcomeLabel, routeId, stepAttributes,
+  EDGE_TYPES, LAYER_TYPES, NODE_TYPES, buildRecord, cleanId, layerOf, mask, outcomeLabel, reportedFailure, routeId, stepAttributes,
 };

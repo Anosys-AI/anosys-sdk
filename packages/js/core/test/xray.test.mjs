@@ -189,6 +189,25 @@ describe('xray.step keeps functions as they are', () => {
     assert.doesNotMatch(JSON.stringify(a), /secret/);
   });
 
+  it('a step whose result says it failed ends as failed, with a class name only', { skip: !OTEL }, async () => {
+    const { trace } = require('@opentelemetry/api');
+    const spans = [];
+    const run = (id, value) => xray.step(id, () => { spans.push(trace.getActiveSpan()); return value; })();
+    run('fn.a.lint', { phase: 'lint', status: 'fail', error: { class: 'InternalError', message: 'secret path' } });
+    await xray.step('fn.a.async', async () => { spans.push(trace.getActiveSpan()); return { ok: false, code: 'not_found' }; })();
+    run('fn.a.ok', { status: 'ok', ok: true });
+    run('fn.a.partial', { status: 'partial' });
+    run('fn.a.response', Object.assign(Object.create({ kind: 'Response' }), { ok: false }));
+    run('fn.a.list', [{ ok: false }]);
+    const [lint, asyncFail, ok, partial, response, list] = spans;
+    assert.deepEqual([lint.status.code, lint.attributes['error.type'], lint.attributes['anosys.reported_failure']], [2, 'InternalError', true]);
+    assert.deepEqual([asyncFail.status.code, asyncFail.attributes['error.type']], [2, 'not_found']);
+    for (const s of [ok, partial, response, list]) assert.equal(s.status.code, 1);
+    assert.doesNotMatch(JSON.stringify(lint.attributes), /secret/);
+    assert.equal(names.reportedFailure({ success: false, error: { code: 'has spaces' } })['error.type'], 'ReportedFailure');
+    assert.equal(names.reportedFailure(null), null);
+  });
+
   it('caught, measure and loop do nothing outside a step', () => {
     xray.caught(new Error('x'));
     xray.measure({ size: 1 });
