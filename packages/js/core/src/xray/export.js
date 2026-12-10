@@ -68,7 +68,7 @@ function isAiCall(span) {
   const a = attributesOf(span);
   const kind = KIND_KEYS.map((k) => a[k]).find(Boolean);
   if (kind) return ['LLM', 'EMBEDDING'].includes(String(kind).toUpperCase());
-  return ['chat', 'text_completion', 'generate_content', 'embeddings'].includes(a['gen_ai.operation.name']);
+  return ['chat', 'text_completion', 'generate_content', 'embeddings', 'rerank'].includes(a['gen_ai.operation.name']);
 }
 
 function failed(span) {

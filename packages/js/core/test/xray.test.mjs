@@ -347,6 +347,42 @@ describe('anosys-xray command', () => {
     try { await fn(`http://127.0.0.1:${server.address().port}/ingest`, records, methods); } finally { server.close(); server.closeAllConnections(); }
   }
 
+  it('records model calls made over plain fetch as AI calls: provider, model, tokens, never text or paths', { skip: !OTEL }, async () => {
+    const { result, records } = await app('aicalls', [], { ANOSYS_AI_HOSTS: '127.0.0.1=testai' });
+    assert.deepEqual(result, ['embed-1', 'chat-1-0301']);
+    const ai = records.filter((r) => r.gen_ai_operation_name || attributes(r)['gen_ai.operation.name']);
+    const field = (r, col, key) => r[col] ?? attributes(r)[key];
+    assert.equal(ai.length, 2, JSON.stringify(records.map((r) => r.otel_name)));
+    const [embed, chat] = ['embeddings', 'chat'].map((op) => ai.find((r) => field(r, 'gen_ai_operation_name', 'gen_ai.operation.name') === op));
+    assert.equal(field(embed, 'gen_ai_provider_name', 'gen_ai.provider.name'), 'testai');
+    assert.equal(field(embed, 'gen_ai_request_model', 'gen_ai.request.model'), 'embed-1');
+    assert.equal(Number(field(embed, 'gen_ai_usage_input_tokens', 'gen_ai.usage.input_tokens')), 42);
+    assert.equal(Number(field(chat, 'gen_ai_usage_input_tokens', 'gen_ai.usage.input_tokens')), 10);
+    assert.equal(Number(field(chat, 'gen_ai_usage_output_tokens', 'gen_ai.usage.output_tokens')), 5);
+    assert.equal(field(chat, 'gen_ai_response_model', 'gen_ai.response.model'), 'chat-1-0301');
+    const step = records.find((r) => r.otel_name === 'fn.search.embed');
+    assert.ok(step && ai.every((r) => r.otel_parent_span_id === step.otel_span_id), 'AI calls nest under the step that made them');
+    const text = JSON.stringify(records);
+    for (const leak of ['secret text', 'secret answer', 'key=secret', '/v1/embeddings', 'outside']) assert.ok(!text.includes(leak), leak);
+  });
+
+  it('knows model provider hosts and reads token counts in each provider shape', async () => {
+    const calls = await import('../src/xray/fetchCalls.js');
+    assert.equal(calls.providerOf('api.voyageai.com'), 'voyage');
+    assert.equal(calls.providerOf('my-res.openai.azure.com'), 'azure.ai.openai');
+    assert.equal(calls.providerOf('example.com'), null);
+    assert.equal(calls.operationOf('/v1/rerank'), 'rerank');
+    assert.equal(calls.operationOf('/v1beta/models/gemini-2:generateContent'), 'chat');
+    assert.equal(calls.operationOf('/v1/embeddings'), 'embeddings');
+    assert.equal(calls.requestModel(JSON.stringify({ model: 'voyage-4', input: ['x'] })), 'voyage-4');
+    assert.equal(calls.requestModel('not json "model"'), null);
+    assert.deepEqual(calls.usageAttributes({ usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 2 }, stop_reason: 'end_turn', model: 'm' }),
+      { 'gen_ai.usage.input_tokens': 7, 'gen_ai.usage.output_tokens': 3, 'gen_ai.usage.cache_read.input_tokens': 2, 'gen_ai.response.model': 'm', 'gen_ai.response.finish_reasons': ['end_turn'] });
+    assert.deepEqual(calls.usageAttributes({ usage: { total_tokens: 9 } }), { 'gen_ai.usage.input_tokens': 9, 'gen_ai.usage.output_tokens': 0 });
+    assert.deepEqual(calls.usageAttributes({ meta: { billed_units: { input_tokens: 4 } } }), { 'gen_ai.usage.input_tokens': 4 });
+    assert.deepEqual(calls.usageAttributes({ usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 6 } }), { 'gen_ai.usage.input_tokens': 5, 'gen_ai.usage.output_tokens': 6 });
+  });
+
   it('reads .env lines on Node versions without util.parseEnv', async () => {
     const { parseEnvLines } = await import('../src/xray/cli.js');
     assert.deepEqual(parseEnvLines('ANOSYS_API_KEY=abc # note\r\nexport ANOSYS_API_URL="http://x"\n# skip\nB = \'q r\'\nbad line\n'),

@@ -118,7 +118,15 @@ function setUp(resource, propagate) {
     processor.forceFlush().catch(() => {}).then(() => exporter.reopen()); // something else may keep the process going
   });
   enableInstrumentations(provider);
+  // model calls over plain HTTP, and every outgoing call where fetch is not undici (Bun, Deno)
+  const { instrumentFetch } = require('./fetchCalls.js');
+  instrumentFetch(state.tracer, { allCalls: !fetchIsUndici() });
   return true;
+}
+
+/** Whether this runtime's fetch is undici, which the undici instrumentation records (Node.js only). */
+function fetchIsUndici() {
+  return !process.versions.bun && !process.versions.deno && Boolean(optional('@opentelemetry/instrumentation-undici'));
 }
 
 /** Send what is queued now (short-lived scripts, serverless handlers). Never rejects. */

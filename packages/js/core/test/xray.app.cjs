@@ -8,6 +8,12 @@ const calls = [];
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; }).on('end', () => {
+    if (req.url.startsWith('/v1/')) { // a model provider: answers with token counts only
+      res.setHeader('content-type', 'application/json');
+      const answer = req.url.includes('embed') ? { model: 'embed-1', usage: { total_tokens: 42 }, data: [{ embedding: [0.1] }] }
+        : { model: 'chat-1-0301', usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [{ finish_reason: 'stop', message: { content: 'secret answer' } }] };
+      return res.end(JSON.stringify(answer));
+    }
     if (req.method === 'POST') { uploads.push(req.headers); records.push(...[].concat(JSON.parse(body))); } else calls.push(req.headers);
     res.setHeader('connection', 'close');
     if (req.url.includes('busy')) res.statusCode = 429;
@@ -104,6 +110,16 @@ const scenarios = {
       await flushAppRecords();
     }
     return active;
+  },
+
+  async aicalls({ xray, base }) { // model calls over plain fetch, from inside a step and outside any
+    const call = (path, model) => fetch(`${base}${path}?key=secret`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model, input: ['secret text'] }) }).then((r) => r.json());
+    const run = xray.step('fn.search.embed', async () => [await call('/v1/embeddings', 'embed-1'), await call('/v1/chat/completions', 'chat-1')]);
+    const answers = await run();
+    await call('/v1/embeddings', 'outside');
+    await new Promise((done) => { setTimeout(done, 50); });
+    return answers.map((a) => a.model);
   },
 
   async exit({ xray }) { xray.decision('fn.a.b', 'yes'); return null; }, // nothing flushed by hand
