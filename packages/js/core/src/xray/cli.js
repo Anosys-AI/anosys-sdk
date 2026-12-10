@@ -77,10 +77,17 @@ async function sendTest(url) {
   return sent ? [PASS, 'a test record was accepted'] : [FIX, 'the test record was not accepted'];
 }
 
+/** The JavaScript runtime in plain words: Bun and Deno also set process.versions.node. */
+function runtimeLabel(versions = process.versions) {
+  if (versions.bun) return `Bun ${versions.bun} (Node.js ${versions.node} compatible)`;
+  if (versions.deno) return `Deno ${versions.deno} (Node.js ${versions.node} compatible)`;
+  return `Node.js ${versions.node}`;
+}
+
 async function checks(withTest = false) {
   const found = [];
   const add = (check, status, message) => found.push({ check, status, message });
-  add('sdk', PASS, `anosys-sdk-core ${require('../../package.json').version}, Node.js ${process.versions.node}`);
+  add('sdk', PASS, `anosys-sdk-core ${require('../../package.json').version}, ${runtimeLabel()}`);
   const otel = optional('@opentelemetry/api') && optional('@opentelemetry/sdk-trace-node');
   add('opentelemetry', otel ? PASS : FIX, otel ? 'OpenTelemetry is installed' : `OpenTelemetry is missing; run ${INSTALL}`);
   const { CONTRIB, loadInstrumentations } = require('./export.js');
@@ -225,7 +232,7 @@ async function main(argv) {
   return command.run(parsed.values, parsed.positionals);
 }
 
-module.exports = { parseEnvLines, main };
+module.exports = { parseEnvLines, main, runtimeLabel };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => {
