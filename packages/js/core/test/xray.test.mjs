@@ -316,6 +316,13 @@ describe('anosys-xray command', () => {
       { ANOSYS_API_KEY: 'abc', ANOSYS_API_URL: 'http://x', B: 'q r' });
   });
 
+  it('doctor names the runtime it runs on (Bun and Deno also report a Node.js version)', async () => {
+    const { runtimeLabel } = await import('../src/xray/cli.js');
+    assert.equal(runtimeLabel({ node: '22.11.0' }), 'Node.js 22.11.0');
+    assert.equal(runtimeLabel({ node: '26.3.0', bun: '1.4.5' }), 'Bun 1.4.5 (Node.js 26.3.0 compatible)');
+    assert.equal(runtimeLabel({ node: '22.0.0', deno: '2.3.1' }), 'Deno 2.3.1 (Node.js 22.0.0 compatible)');
+  });
+
   it('commands read the .env file', { skip: !OTEL }, async () => {
     const dir = folder();
     fs.writeFileSync(path.join(dir, '.env'), 'ANOSYS_API_KEY=from-file\nOTHER=1\n');
