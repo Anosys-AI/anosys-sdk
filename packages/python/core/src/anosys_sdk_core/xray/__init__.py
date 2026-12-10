@@ -13,6 +13,7 @@ xRay: see how an app works, with a few lines in its code.
     try: ...
     except TimeoutError as e:
         xray.caught(e)                                # an error the step hid behind a fallback
+    xray.handoff(job_id) / xray.pickup(job_id)        # queued work: where it is queued / where it runs
 
     for page in xray.loop(pages): ...                 # counts turns; or xray.measure(size=len(rows))
 
@@ -27,7 +28,7 @@ from typing import Any
 
 from anosys_sdk_core.xray._http import django_middleware
 from anosys_sdk_core.xray._runtime import flush, start as _start, tell as _tell
-from anosys_sdk_core.xray._notes import caught, loop, measure
+from anosys_sdk_core.xray._notes import caught, handoff, loop, measure, pickup
 from anosys_sdk_core.xray._steps import decision, step
 
 
@@ -56,4 +57,4 @@ def init(app: Any = None, app_id: Any = None, service: Any = None, env: Any = No
         return False
 
 
-__all__ = ["init", "step", "decision", "caught", "measure", "loop", "flush", "django_middleware"]
+__all__ = ["init", "step", "decision", "caught", "measure", "loop", "handoff", "pickup", "flush", "django_middleware"]

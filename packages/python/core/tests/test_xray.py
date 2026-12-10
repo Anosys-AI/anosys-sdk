@@ -798,3 +798,17 @@ def test_background_work_can_be_declared_with_the_spawns_async_edge():
     from anosys_sdk_core.xray import _names
     assert _names.step_attributes("fn.index.embed", edge="spawns_async")["anosys.edge_type"] == "spawns_async"
     assert _names.step_attributes("fn.index.embed", edge="later")["anosys.edge_type"] == "invokes"
+
+
+def test_handoff_and_pickup_keep_only_a_keyed_hash_that_matches_js(live):
+    with xray.step("fn.a.queue"):
+        xray.handoff(104)
+    with xray.step("fn.a.worker"):
+        xray.pickup("104")
+    xray.handoff(104)  # outside a step: nothing
+    queued, ran = live()
+    from anosys_sdk_core.xray._notes import handoff_token
+    token = queued.attributes["anosys.handoff_out"]
+    assert token == ran.attributes["anosys.handoff_in"] and len(token) == 16 and "104" not in token
+    assert handoff_token(104, type("S", (), {"attributes": {"anosys.app_id": "app-1"}})()) == "93a831388bafbb99"
+    assert handoff_token(None) is None and handoff_token(True) is None and handoff_token("x" * 600) is None

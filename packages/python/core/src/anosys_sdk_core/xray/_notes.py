@@ -92,3 +92,46 @@ def loop(items: Iterable[Any]) -> Iterator[Any]:
             _add(span, "anosys.iterations", turns)
         except Exception:
             pass
+
+
+def handoff_token(id: Any, span: Any = None) -> Optional[str]:
+    """A job, message or task id as a short keyed hash: the two ends match, the id itself never leaves."""
+    import hashlib
+    import hmac
+    import os
+
+    if isinstance(id, bool) or not isinstance(id, (str, int)):
+        return None
+    text = str(id)
+    if not text or len(text) > 512:
+        return None
+    app_id = str((getattr(span, "attributes", None) or {}).get("anosys.app_id") or os.environ.get("ANOSYS_APP_ID") or "")
+    return hmac.new(app_id.encode(), text.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def handoff(id: Any) -> None:
+    """
+    The step hands work to something that runs it later (a job queue, a message, a scheduled task).
+
+    Call ``xray.handoff(job_id)`` where the work is queued and ``xray.pickup(job_id)`` in the step that
+    runs it: xRay then shows work that was queued and never started, and how long it waited. The id
+    is kept only as a keyed hash.
+    """
+    try:
+        span = _current()
+        token = handoff_token(id, span) if span is not None else None
+        if token:
+            span.set_attribute("anosys.handoff_out", token)
+    except Exception:
+        pass
+
+
+def pickup(id: Any) -> None:
+    """The step runs work that ``xray.handoff(id)`` queued earlier (see handoff)."""
+    try:
+        span = _current()
+        token = handoff_token(id, span) if span is not None else None
+        if token:
+            span.set_attribute("anosys.handoff_in", token)
+    except Exception:
+        pass

@@ -80,4 +80,36 @@ function* loop(items) {
   }
 }
 
-module.exports = { caught, cleanType, loop, measure };
+/** A job, message or task id as a short keyed hash: the two ends match, the id itself never leaves. */
+function handoffToken(id, span) {
+  if (id === null || id === undefined || (typeof id !== 'string' && typeof id !== 'number' && typeof id !== 'bigint')) return null;
+  const text = String(id);
+  if (!text || text.length > 512) return null;
+  const appId = String(span?.attributes?.['anosys.app_id'] || process.env.ANOSYS_APP_ID || '');
+  return require('node:crypto').createHmac('sha256', appId).update(text).digest('hex').slice(0, 16);
+}
+
+/**
+ * The step hands work to something that runs it later (a job queue, a message, a scheduled task).
+ * Call `xray.handoff(jobId)` where the work is queued and `xray.pickup(jobId)` in the step that runs
+ * it: xRay then shows work that was queued and never started, and how long it waited. The id is
+ * kept only as a keyed hash.
+ */
+function handoff(id) {
+  try {
+    const span = current();
+    const token = span && handoffToken(id, span);
+    if (token) span.setAttribute('anosys.handoff_out', token);
+  } catch { /* telemetry only */ }
+}
+
+/** The step runs work that `xray.handoff(id)` queued earlier (see handoff). */
+function pickup(id) {
+  try {
+    const span = current();
+    const token = span && handoffToken(id, span);
+    if (token) span.setAttribute('anosys.handoff_in', token);
+  } catch { /* telemetry only */ }
+}
+
+module.exports = { caught, cleanType, handoff, handoffToken, loop, measure, pickup };

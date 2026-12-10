@@ -209,6 +209,21 @@ describe('xray.step keeps functions as they are', () => {
     assert.equal(names.reportedFailure(null), null);
   });
 
+  it('handoff and pickup keep only a keyed hash, the same as Python', { skip: !OTEL }, () => {
+    const { trace } = require('@opentelemetry/api');
+    const { handoffToken } = require('../src/xray/notes.js');
+    const spans = [];
+    xray.step('fn.a.queue', () => { xray.handoff(104); spans.push(trace.getActiveSpan()); })();
+    xray.step('fn.a.worker', () => { xray.pickup('104'); spans.push(trace.getActiveSpan()); })();
+    const [queued, ran] = spans;
+    const token = queued.attributes['anosys.handoff_out'];
+    assert.equal(token, ran.attributes['anosys.handoff_in']);
+    assert.equal(token.length, 16);
+    assert.equal(handoffToken(104, { attributes: { 'anosys.app_id': 'app-1' } }), '93a831388bafbb99');
+    assert.equal(handoffToken(null), null);
+    assert.equal(handoffToken({ id: 1 }), null);
+  });
+
   it('caught, measure and loop do nothing outside a step', () => {
     xray.caught(new Error('x'));
     xray.measure({ size: 1 });

@@ -21,7 +21,7 @@
 const { anosysSessionMiddleware } = require('../session.js');
 const { routeTemplate } = require('./express.js');
 const { cleanId, outcomeLabel, reportedFailure, routeId, stepAttributes } = require('./names.js');
-const { caught, loop, measure } = require('./notes.js');
+const { caught, handoff, pickup, loop, measure } = require('./notes.js');
 const { endScope, flush, openScope, shown, start, state, tell } = require('./runtime.js');
 
 /** Start xRay. Call it once, when the app starts; calling it again changes nothing. True when tracing is on. */
@@ -148,4 +148,4 @@ function middleware() {
   };
 }
 
-module.exports = { init, step, decision, caught, measure, loop, middleware, flush };
+module.exports = { init, step, decision, caught, measure, loop, handoff, pickup, middleware, flush };
