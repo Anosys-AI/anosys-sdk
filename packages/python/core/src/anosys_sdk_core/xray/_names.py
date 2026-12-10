@@ -21,7 +21,7 @@ NODE_TYPES = frozenset({
     "parallel_fork", "parallel_join", "retry_wrapper", "external_api", "db", "cache", "queue", "storage", "terminal",
 })
 EDGE_TYPES = frozenset({
-    "invokes", "awaits", "spawns_parallel", "joins", "reads", "writes", "retries", "falls_back_to", "on_error",
+    "invokes", "awaits", "spawns_parallel", "spawns_async", "joins", "reads", "writes", "retries", "falls_back_to", "on_error",
     "conditional", "delegates", "selects_tool", "navigates",
 })
 # Client libraries whose standard instrumentor is turned on when it is installed
@@ -66,6 +66,16 @@ def step_attributes(node_id: str, type: Any = None, edge: Any = None, workflow: 
     if workflow:
         attributes["anosys.workflow_id"] = clean_id(workflow)
     return attributes
+
+
+_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}\Z")
+
+
+def clean_type(error: Any) -> Optional[str]:
+    """The class name of an error (or of an error class), or None; never its message."""
+    kind = error if isinstance(error, type) else type(error) if isinstance(error, BaseException) else None
+    name = getattr(kind, "__name__", None)
+    return name if isinstance(name, str) and _TYPE.match(name) else None
 
 
 def outcome_label(value: Any) -> str:
@@ -148,3 +158,28 @@ def build_record(
     data["custom_mapping"] = "{}"  # replaced by the mapping itself in reassign
     mapping["custom_mapping"] = BASE_KEY_MAPPING["custom_mapping"]
     return reassign(data, mapping)
+
+
+_FAILED_STATUS = frozenset({"fail", "failed", "failure", "error", "errored"})
+_CLASS = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+
+
+def reported_failure(value: Any) -> Optional[Dict[str, Any]]:
+    """
+    A result that says it failed without raising: a plain dict with ``ok: False``,
+    ``success: False`` or a ``status`` of fail/failed/failure/error. Returns the attributes to
+    add (a class name only, from ``error.code``/``error.class``/``error.name`` or ``code``), or None.
+    """
+    try:
+        if type(value) is not dict:
+            return None
+        status = value.get("status")
+        status = status.lower() if isinstance(status, str) else ""
+        if value.get("ok") is not False and value.get("success") is not False and status not in _FAILED_STATUS:
+            return None
+        error = value.get("error") if isinstance(value.get("error"), dict) else {}
+        named = next((v for v in (error.get("code"), error.get("class"), error.get("name"), value.get("code"))
+                      if isinstance(v, str) and _CLASS.match(v)), None)
+        return {"error.type": named or "ReportedFailure", "anosys.reported_failure": True}
+    except Exception:
+        return None

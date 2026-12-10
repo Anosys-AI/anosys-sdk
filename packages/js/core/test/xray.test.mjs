@@ -15,6 +15,7 @@ import * as appMap from '../src/xray/appMap.js';
 import { finalizeAppRecord } from '../src/capture.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+process.env.ANOSYS_SPOOL_DIR = path.join(os.tmpdir(), 'anosys-test-spool'); // never the user's home
 const require = createRequire(import.meta.url);
 const CASES = JSON.parse(fs.readFileSync(path.resolve(here, '../../../fixtures/xray_cases.json')));
 const SESSION = '093a21d9-f8cc-4ad9-a7c2-36671127136d';
@@ -28,7 +29,7 @@ function run(file, args, env = {}, cwd = here) {
   return new Promise((resolve) => {
     execFile(process.execPath, [path.resolve(here, file), ...args], {
       cwd,
-      env: { ...clean, ANOSYS_RESOLVER_URL: 'http://127.0.0.1:9/none', ANOSYS_CONSENT_FILE: path.join(os.tmpdir(), 'anosys-none.json'), ...env },
+      env: { ...clean, ANOSYS_RESOLVER_URL: 'http://127.0.0.1:9/none', ANOSYS_CONSENT_FILE: path.join(os.tmpdir(), 'anosys-none.json'), ANOSYS_SPOOL_DIR: path.join(os.tmpdir(), 'anosys-test-spool'), ...env },
     }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
   });
 }
@@ -45,6 +46,11 @@ describe('xray shared cases', () => {
     for (const c of CASES.masks) assert.equal(names.mask(c.id, c.key, c.workflow), c.expected);
     for (const c of CASES.outcomes) assert.equal(names.outcomeLabel(c.value), c.expected, JSON.stringify(c.value));
     for (const c of CASES.ids) assert.equal(names.cleanId(c.value), c.expected);
+  });
+
+  it('background work can be declared with the spawns_async edge', () => {
+    assert.equal(names.stepAttributes('fn.index.embed', { edge: 'spawns_async' })['anosys.edge_type'], 'spawns_async');
+    assert.equal(names.stepAttributes('fn.index.embed', { edge: 'later' })['anosys.edge_type'], 'invokes');
   });
 
   for (const [sharing, expected] of Object.entries(CASES.map.rows)) {
@@ -163,6 +169,77 @@ describe('xray.step keeps functions as they are', () => {
     assert.ok(inside.every(Boolean));
     assert.equal(inside[0], inside[1]);
   });
+
+  it('caught errors, sizes, loops and the thread', { skip: !OTEL }, () => {
+    const { trace } = require('@opentelemetry/api');
+    let span;
+    const fetch = xray.step('fn.a.fetch', (rows) => {
+      span = trace.getActiveSpan();
+      try { throw new TypeError('secret'); } catch (e) { xray.caught(e); }
+      xray.caught(RangeError);
+      xray.caught('not an error');
+      xray.measure({ size: rows.length, iterations: 2 });
+      xray.measure({ size: -1, iterations: true });
+      return [...xray.loop(rows), ...xray.loop(new Set(rows).values())];
+    });
+    assert.deepEqual(fetch([1, 2, 3]), [1, 2, 3, 1, 2, 3]);
+    const a = span.attributes;
+    assert.deepEqual([a['anosys.swallowed_count'], a['anosys.swallowed_type']], [3, 'RangeError']);
+    assert.deepEqual([a['anosys.size'], a['anosys.iterations'], a['thread.id']], [3, 8, 0]);
+    assert.equal(span.status.code, 1);
+    assert.doesNotMatch(JSON.stringify(a), /secret/);
+  });
+
+  it('a step whose result says it failed ends as failed, with a class name only', { skip: !OTEL }, async () => {
+    const { trace } = require('@opentelemetry/api');
+    const spans = [];
+    const run = (id, value) => xray.step(id, () => { spans.push(trace.getActiveSpan()); return value; })();
+    run('fn.a.lint', { phase: 'lint', status: 'fail', error: { class: 'InternalError', message: 'secret path' } });
+    await xray.step('fn.a.async', async () => { spans.push(trace.getActiveSpan()); return { ok: false, code: 'not_found' }; })();
+    run('fn.a.ok', { status: 'ok', ok: true });
+    run('fn.a.partial', { status: 'partial' });
+    run('fn.a.response', Object.assign(Object.create({ kind: 'Response' }), { ok: false }));
+    run('fn.a.list', [{ ok: false }]);
+    const [lint, asyncFail, ok, partial, response, list] = spans;
+    assert.deepEqual([lint.status.code, lint.attributes['error.type'], lint.attributes['anosys.reported_failure']], [2, 'InternalError', true]);
+    assert.deepEqual([asyncFail.status.code, asyncFail.attributes['error.type']], [2, 'not_found']);
+    for (const s of [ok, partial, response, list]) assert.equal(s.status.code, 1);
+    assert.doesNotMatch(JSON.stringify(lint.attributes), /secret/);
+    assert.equal(names.reportedFailure({ success: false, error: { code: 'has spaces' } })['error.type'], 'ReportedFailure');
+    assert.equal(names.reportedFailure(null), null);
+  });
+
+  it('handoff and pickup keep only a keyed hash, the same as Python', { skip: !OTEL }, () => {
+    const { trace } = require('@opentelemetry/api');
+    const { handoffToken } = require('../src/xray/notes.js');
+    const spans = [];
+    xray.step('fn.a.queue', () => { xray.handoff(104); spans.push(trace.getActiveSpan()); })();
+    xray.step('fn.a.worker', () => { xray.pickup('104'); spans.push(trace.getActiveSpan()); })();
+    const [queued, ran] = spans;
+    const token = queued.attributes['anosys.handoff_out'];
+    assert.equal(token, ran.attributes['anosys.handoff_in']);
+    assert.equal(token.length, 16);
+    assert.equal(handoffToken(104, { attributes: { 'anosys.app_id': 'app-1' } }), '93a831388bafbb99');
+    assert.equal(handoffToken(null), null);
+    assert.equal(handoffToken({ id: 1 }), null);
+  });
+
+  it('caught, measure and loop do nothing outside a step', () => {
+    xray.caught(new Error('x'));
+    xray.measure({ size: 1 });
+    assert.deepEqual([...xray.loop([1, 2])], [1, 2]);
+  });
+});
+
+describe('xray fault tests', () => {
+  it('labels runs with ANOSYS_FAULT_TEST', async () => {
+    const { resourceOf } = await import('../src/xray/runtime.js');
+    for (const [value, on] of [['1', true], ['true', true], ['', false], ['0', false]]) {
+      process.env.ANOSYS_FAULT_TEST = value;
+      assert.equal('anosys.fault_test' in resourceOf({ appId: 'a' }), on, value);
+    }
+    delete process.env.ANOSYS_FAULT_TEST;
+  });
 });
 
 describe('xray in an app', { skip: !OTEL }, () => {
@@ -268,6 +345,27 @@ describe('xray in an app', { skip: !OTEL }, () => {
     assert.deepEqual(records.map((r) => [r.otel_name, r.otel_parent_span_id]), [['fn.a.inner', undefined]]);
   });
 
+  it('a step cut off by process.exit() is kept on disk and sent by the next start', { skip: !OTEL }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-spool-'));
+    const env = { ANOSYS_SPOOL_DIR: dir, SLOW_INGEST: '60000' };
+    const first = await run('xray.app.cjs', ['hardexit'], env);
+    assert.equal(first.code, 3);
+    const files = fs.readdirSync(dir);
+    assert.equal(files.length, 1);
+    assert.equal(fs.statSync(path.join(dir, files[0])).mode & 0o777, 0o600);
+    const spooled = fs.readFileSync(path.join(dir, files[0]), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const job = spooled.find((r) => r.otel_name === 'api.cli.job');
+    assert.ok(job && spooled.some((r) => r.otel_name === 'fn.a.part'), JSON.stringify(spooled.map((r) => r.otel_name)));
+    assert.equal(job.otel_status_code, 'ERROR');
+    assert.match(job.cvs197, /"anosys.ended_by":"process_exit"/);
+    const { records } = await app('spooled', [], { ANOSYS_SPOOL_DIR: dir });
+    assert.deepEqual(records.map((r) => r.otel_name).sort(), ['api.cli.job', 'fn.a.part']);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    const off = await run('xray.app.cjs', ['hardexit'], { ...env, ANOSYS_SPOOL: '0' });
+    assert.equal(off.code, 3);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  });
+
   it('sends what is queued when the process ends', async () => {
     const { records } = await app('exit');
     assert.deepEqual(records.map((r) => r.otel_name), ['fn.a.b']);
@@ -309,6 +407,59 @@ describe('anosys-xray command', () => {
     await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
     try { await fn(`http://127.0.0.1:${server.address().port}/ingest`, records, methods); } finally { server.close(); server.closeAllConnections(); }
   }
+
+  it('records model calls made over plain fetch as AI calls: provider, model, tokens, never text or paths', { skip: !OTEL }, async () => {
+    const { result, records } = await app('aicalls', [], { ANOSYS_AI_HOSTS: '127.0.0.1=testai' });
+    assert.deepEqual(result, ['embed-1', 'chat-1-0301']);
+    const ai = records.filter((r) => r.gen_ai_operation_name || attributes(r)['gen_ai.operation.name']);
+    const field = (r, col, key) => r[col] ?? attributes(r)[key];
+    assert.equal(ai.length, 2, JSON.stringify(records.map((r) => r.otel_name)));
+    const [embed, chat] = ['embeddings', 'chat'].map((op) => ai.find((r) => field(r, 'gen_ai_operation_name', 'gen_ai.operation.name') === op));
+    assert.equal(field(embed, 'gen_ai_provider_name', 'gen_ai.provider.name'), 'testai');
+    assert.equal(field(embed, 'gen_ai_request_model', 'gen_ai.request.model'), 'embed-1');
+    assert.equal(Number(field(embed, 'gen_ai_usage_input_tokens', 'gen_ai.usage.input_tokens')), 42);
+    assert.equal(Number(field(chat, 'gen_ai_usage_input_tokens', 'gen_ai.usage.input_tokens')), 10);
+    assert.equal(Number(field(chat, 'gen_ai_usage_output_tokens', 'gen_ai.usage.output_tokens')), 5);
+    assert.equal(field(chat, 'gen_ai_response_model', 'gen_ai.response.model'), 'chat-1-0301');
+    const step = records.find((r) => r.otel_name === 'fn.search.embed');
+    assert.ok(step && ai.every((r) => r.otel_parent_span_id === step.otel_span_id), 'AI calls nest under the step that made them');
+    const text = JSON.stringify(records);
+    for (const leak of ['secret text', 'secret answer', 'key=secret', '/v1/embeddings', 'outside']) assert.ok(!text.includes(leak), leak);
+  });
+
+  it('keeps every span when the app makes them faster than a slow ingestion takes them', { skip: !OTEL }, async () => {
+    const { result } = await app('flood', [], { SLOW_INGEST: '1500' });
+    assert.deepEqual(result, { made: 6000, got: 6000 });
+  });
+
+  it('keeps an AI call\'s provider, model and tokens at the metadata level, without its content', { skip: !OTEL }, async () => {
+    const { records } = await app('aicalls', [], { ANOSYS_AI_HOSTS: '127.0.0.1=testai', ANOSYS_COLLECTION_LEVEL: 'metadata' });
+    const chat = records.find((r) => r.gen_ai_operation_name === 'chat');
+    assert.ok(chat, JSON.stringify(records.map((r) => r.otel_name)));
+    assert.equal(chat.gen_ai_provider_name, 'testai');
+    assert.equal(chat.gen_ai_request_model, 'chat-1');
+    assert.equal(chat.gen_ai_response_model, 'chat-1-0301');
+    assert.equal(Number(chat.gen_ai_usage_input_tokens), 10);
+    assert.equal(Number(chat.gen_ai_usage_output_tokens), 5);
+    assert.ok(!JSON.stringify(records).includes('secret'));
+  });
+
+  it('knows model provider hosts and reads token counts in each provider shape', async () => {
+    const calls = await import('../src/xray/fetchCalls.js');
+    assert.equal(calls.providerOf('api.voyageai.com'), 'voyage');
+    assert.equal(calls.providerOf('my-res.openai.azure.com'), 'azure.ai.openai');
+    assert.equal(calls.providerOf('example.com'), null);
+    assert.equal(calls.operationOf('/v1/rerank'), 'rerank');
+    assert.equal(calls.operationOf('/v1beta/models/gemini-2:generateContent'), 'chat');
+    assert.equal(calls.operationOf('/v1/embeddings'), 'embeddings');
+    assert.equal(calls.requestModel(JSON.stringify({ model: 'voyage-4', input: ['x'] })), 'voyage-4');
+    assert.equal(calls.requestModel('not json "model"'), null);
+    assert.deepEqual(calls.usageAttributes({ usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 2 }, stop_reason: 'end_turn', model: 'm' }),
+      { 'gen_ai.usage.input_tokens': 7, 'gen_ai.usage.output_tokens': 3, 'gen_ai.usage.cache_read.input_tokens': 2, 'gen_ai.response.model': 'm', 'gen_ai.response.finish_reasons': ['end_turn'] });
+    assert.deepEqual(calls.usageAttributes({ usage: { total_tokens: 9 } }), { 'gen_ai.usage.input_tokens': 9 });
+    assert.deepEqual(calls.usageAttributes({ meta: { billed_units: { input_tokens: 4 } } }), { 'gen_ai.usage.input_tokens': 4 });
+    assert.deepEqual(calls.usageAttributes({ usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 6 } }), { 'gen_ai.usage.input_tokens': 5, 'gen_ai.usage.output_tokens': 6 });
+  });
 
   it('reads .env lines on Node versions without util.parseEnv', async () => {
     const { parseEnvLines } = await import('../src/xray/cli.js');

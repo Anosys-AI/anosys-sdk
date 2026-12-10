@@ -9,6 +9,16 @@
 
 # Release notes
 
+## Anosys.ai SDK 2.4.0 — not released
+
+xRay (`anosys-sdk-core`, Python and JavaScript):
+
+- **Errors a step hides.** `xray.caught(error)` in an `except`/`catch` block counts an error the step recovered from (a fallback, a default value), with its class name only. The step still ends as OK.
+- **How much work a step did.** `xray.loop(items)` counts loop turns as one number, and `xray.measure(size=..., iterations=...)` records sizes; counts only.
+- **Forced-failure runs.** `ANOSYS_FAULT_TEST=1` labels every step of a run whose failures are on purpose (the `anosys.fault_test` field, kept since 2.3.1, is now set for you).
+- **Which thread or task ran a step** (`thread.id`, and the asyncio task in Python), for work that runs in parallel.
+- These values are kept at every collection level.
+
 ## Anosys.ai SDK 2.3.2 — December 2026
 
 - **Prompt fingerprints use your encryption keys** (`anosys-sdk-core`, Python and JavaScript). With `ANOSYS_ENCRYPTION_KEY` set, the one-way fingerprints of the prompt and system instructions are keyed with the same passphrase and workspace salt as field encryption, so only your team can match a prompt against them. Repeated prompts are still found. Without a key they stay plain SHA-256.

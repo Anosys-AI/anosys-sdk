@@ -103,11 +103,27 @@ Every request becomes one trace, named after its route, with your steps, AI call
 queries inside it. If your app sets up OpenTelemetry itself, call `init` after that. Short scripts
 can call `xray.flush()` to send what is waiting.
 
+Optional, inside a step:
+
+```python
+try:
+    rates = load_rates()
+except TimeoutError as e:
+    xray.caught(e)                  # the step hid an error behind a fallback: counted, still OK
+    rates = DEFAULT_RATES
+
+for page in xray.loop(pages): ...   # how many turns, as one number (and len(pages) as the size)
+xray.measure(size=len(rows))        # or set the size and iterations yourself
+```
+
 Steps in `anosys-map.json` can also say what they are for: `"role"` (`source` where outside input
 enters, `guard` where it is checked, `sink` where it must not arrive unchecked), `"budget_ms"` (how
 long the step should take) and `"complexity"`. Steps that run side by side share a `"parallel_group"`
 (an id, on the step or on the link into it), and a ui step's `"match_keys"` (`id`, `section`,
 `routes`, `pages`) tie web clicks and page views to it; neither is sent in masked sharing.
+
+Set `ANOSYS_FAULT_TEST=1` for runs that force failures on purpose: they show which error
+paths work and stay out of error rates and latency.
 
 Check the setup, then send the app map once (`anosys-map.json` in your repository lists the app's steps and how they connect; your app never reads it):
 
@@ -121,7 +137,7 @@ Good to know:
 
 - `init` never raises. With no `ANOSYS_API_KEY`, or with `ANOSYS_ENABLED=false`, nothing is traced and your app runs as before.
 - Set `ANOSYS_DRY_RUN=true` in test suites: everything starts as usual, with or without a key, and nothing is sent.
-- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
+- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not; `caught`, `measure` and `loop` add counts and error class names only. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
 - AI calls are recorded by the integration for your AI library, at its own collection level. The HTTP request behind one is shown only when it failed, such as a rate limit.
 - Outgoing calls get no extra headers. If your own services call each other and should share a trace, pass `propagate=True` to `init` or set `ANOSYS_PROPAGATE=true`. If your app already propagates with OpenTelemetry, that stays as it is, and HTTP calls are traced only where your own setup does it.
 - Requests are named after their route: `GET /orders/{id}` is `api.orders.get_id`, and `GET /api/v1/orders/{id}` is `api.api_v1_orders.get_id`.

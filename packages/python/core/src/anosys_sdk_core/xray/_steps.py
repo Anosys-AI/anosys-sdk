@@ -7,7 +7,7 @@ import threading
 from typing import Any, Callable, List, Optional, Tuple
 
 from anosys_sdk_core.xray import _runtime
-from anosys_sdk_core.xray._names import clean_id, outcome_label, step_attributes
+from anosys_sdk_core.xray._names import clean_id, outcome_label, reported_failure, step_attributes
 
 
 def _who() -> Any:
@@ -105,7 +105,7 @@ class Step:
                 scope.end(error)
                 raise
             scope.leave()
-            scope.end()
+            _end_with(scope, result)
             return result
 
         return wrapper
@@ -124,7 +124,7 @@ class Step:
                 scope.end(error)
                 raise
             scope.leave()
-            scope.end()
+            _end_with(scope, result)
             return result
 
         return wrapper
@@ -190,6 +190,15 @@ class Step:
                 scope.end()
 
         return wrapper
+
+
+def _end_with(scope: Any, result: Any) -> None:
+    """Ends a step that returned: as failed when its result says so (see reported_failure)."""
+    failure = reported_failure(result)
+    if failure:
+        scope.end(None, True, **failure)
+    else:
+        scope.end()
 
 
 def step(node_id: Any, type: Any = None, edge: Any = None, workflow: Any = None, **_unknown: Any) -> Any:

@@ -68,8 +68,28 @@ def _resource(app_id: Any, service: Any, env: Any, sharing: Any, level: Any) -> 
         "anosys.mode": "live",
         "anosys.instrumentation_level": level,
         "anosys.sharing_mode": sharing,
+        "anosys.fault_test": "true" if fault_test() else None,
     }
     return {k: str(v)[:128] for k, v in values.items() if v}
+
+
+def fault_test() -> bool:
+    """ANOSYS_FAULT_TEST=1: failures in this run are forced on purpose; kept out of error rates and latency."""
+    return os.environ.get("ANOSYS_FAULT_TEST", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def lane() -> Dict[str, Any]:
+    """The thread, and the asyncio task when there is one, that runs a step: parallel work in one trace."""
+    out: Dict[str, Any] = {"thread.id": threading.get_native_id()}
+    try:
+        import asyncio
+
+        task = asyncio.current_task()
+        if task is not None:
+            out["anosys.task"] = str(task.get_name())[:64]
+    except RuntimeError:
+        pass
+    return out
 
 
 def mask_key(app_id: Any) -> Optional[str]:
@@ -223,6 +243,7 @@ def open_scope(name: str, attributes: Dict[str, Any], server: bool = False) -> O
     if _tracer is None or app_switch():
         return None
     try:
+        attributes = {**attributes, **lane()}
         if _mask_key is not None:
             name = shown(name)
             attributes = {**attributes, "anosys.node_id": name}

@@ -20,7 +20,7 @@ const VERSION_VARS = ['ANOSYS_SERVICE_VERSION', 'GIT_SHA', 'GIT_COMMIT', 'SOURCE
 const INSTALL = 'npm install @opentelemetry/api@1.9 @opentelemetry/sdk-trace-node@2';
 const INSTALL_CLIENTS = 'npm install @opentelemetry/instrumentation-http@0.223 @opentelemetry/instrumentation-undici@0.33';
 
-const state = { tracer: null, processor: null, maskKey: null };
+const state = { tracer: null, processor: null, maskKey: null, open: new Set() }; // open: steps not ended yet
 const told = new Set();
 
 const env = (name) => String(process.env[name] || '').trim();
@@ -63,9 +63,16 @@ function resourceOf({ appId, service, env: name, sharing = 'structure', level = 
     'anosys.mode': 'live',
     'anosys.instrumentation_level': level,
     'anosys.sharing_mode': sharing,
+    'anosys.fault_test': faultTest() ? 'true' : null,
   };
   return Object.fromEntries(Object.entries(values).filter(([, v]) => v).map(([k, v]) => [k, String(v).slice(0, 128)]));
 }
+
+/** ANOSYS_FAULT_TEST=1: failures in this run are forced on purpose; kept out of error rates and latency. */
+const faultTest = () => ['1', 'true', 'yes', 'on'].includes(env('ANOSYS_FAULT_TEST').toLowerCase());
+
+/** The worker thread that runs a step (0: the main thread). */
+const lane = () => ({ 'thread.id': require('node:worker_threads').threadId });
 
 function start(options) {
   if (switchedOff()) { tell('xRay is switched off', 'info'); return false; }
@@ -110,8 +117,20 @@ function setUp(resource, propagate) {
     exporter.closing();
     processor.forceFlush().catch(() => {}).then(() => exporter.reopen()); // something else may keep the process going
   });
+  process.once('exit', (code) => { // process.exit() skips beforeExit: the run's own steps would be lost
+    for (const scope of [...state.open]) endScope(scope, { failed: code !== 0, attributes: { 'anosys.ended_by': 'process_exit' } });
+    processor.exitNow?.();
+  });
   enableInstrumentations(provider);
+  // model calls over plain HTTP, and every outgoing call where fetch is not undici (Bun, Deno)
+  const { instrumentFetch } = require('./fetchCalls.js');
+  instrumentFetch(state.tracer, { allCalls: !fetchIsUndici() });
   return true;
+}
+
+/** Whether this runtime's fetch is undici, which the undici instrumentation records (Node.js only). */
+function fetchIsUndici() {
+  return !process.versions.bun && !process.versions.deno && Boolean(optional('@opentelemetry/instrumentation-undici'));
 }
 
 /** Send what is queued now (short-lived scripts, serverless handlers). Never rejects. */
@@ -127,19 +146,23 @@ function openScope(name, attributes, server = false) {
   if (!state.tracer || appSwitch()) return null;
   try {
     const api = otelApi();
+    attributes = { ...attributes, ...lane() };
     if (state.maskKey !== null) {
       name = shown(name);
       attributes = { ...attributes, 'anosys.node_id': name };
       if (attributes['anosys.workflow_id']) attributes['anosys.workflow_id'] = shown(attributes['anosys.workflow_id'], true);
     }
     const span = state.tracer.startSpan(name, { attributes, kind: server ? 1 : 0 });
-    return { span, run: api.context.with.bind(api.context, api.trace.setSpan(api.context.active(), span)) };
+    const scope = { span, run: api.context.with.bind(api.context, api.trace.setSpan(api.context.active(), span)) };
+    state.open.add(scope);
+    return scope;
   } catch { return null; }
 }
 
 /** Close the span. Only the class of `error` is kept, never its message. */
 function endScope(scope, { error = null, failed = false, attributes = {} } = {}) {
   try {
+    if (!state.open.delete(scope)) return; // ended already (at exit, or twice)
     for (const [key, value] of Object.entries(attributes)) {
       if (value !== null && value !== undefined) scope.span.setAttribute(key, value);
     }
@@ -152,4 +175,4 @@ function endScope(scope, { error = null, failed = false, attributes = {} } = {})
   } catch { /* telemetry only */ }
 }
 
-module.exports = { INSTALL, INSTALL_CLIENTS, endScope, flush, maskKeyFor, openScope, serviceVersion, shown, start, state, switchedOff, tell };
+module.exports = { INSTALL, INSTALL_CLIENTS, endScope, faultTest, flush, maskKeyFor, openScope, resourceOf, serviceVersion, shown, start, state, switchedOff, tell };

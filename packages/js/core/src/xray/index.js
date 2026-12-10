@@ -8,6 +8,8 @@
  *   app.use(xray.middleware());                     // Express, before the routes
  *   const plan = xray.step('agent.support.planner', async (question) => { ... });
  *   xray.decision('fn.refund.check', 'approved');
+ *   try { ... } catch (e) { xray.caught(e); ... }  // an error the step hid behind a fallback
+ *   for (const page of xray.loop(pages)) { ... }   // counts turns; or xray.measure({ size: rows.length })
  *
  * `init` never throws and never changes what the app does. Without an API key, or with
  * ANOSYS_ENABLED=false, everything here does nothing. Only ids, types, statuses and timings are
@@ -18,7 +20,8 @@
 
 const { anosysSessionMiddleware } = require('../session.js');
 const { routeTemplate } = require('./express.js');
-const { cleanId, outcomeLabel, routeId, stepAttributes } = require('./names.js');
+const { cleanId, outcomeLabel, reportedFailure, routeId, stepAttributes } = require('./names.js');
+const { caught, handoff, pickup, loop, measure } = require('./notes.js');
 const { endScope, flush, openScope, shown, start, state, tell } = require('./runtime.js');
 
 /** Start xRay. Call it once, when the app starts; calling it again changes nothing. True when tracing is on. */
@@ -82,14 +85,20 @@ function step(nodeId, fn, options) {
       // when someone awaits it, so those go back untouched.
       if (result instanceof Promise && result.constructor === Promise && !Reflect.ownKeys(result).some((k) => typeof k === 'string')) {
         return result.then(
-          (value) => { endScope(scope); return value; },
+          (value) => { endWith(scope, value); return value; },
           (thrown) => { endScope(scope, { error: { thrown } }); throw thrown; },
         );
       }
-      endScope(scope);
+      endWith(scope, result);
       return result;
     },
   });
+}
+
+/** Ends a step that returned: as failed when its result says so (see reportedFailure). */
+function endWith(scope, value) {
+  const failure = reportedFailure(value);
+  endScope(scope, failure ? { failed: true, attributes: failure } : undefined);
 }
 
 /** Which way the code went: a short label such as `'approved'`, never data. */
@@ -139,4 +148,4 @@ function middleware() {
   };
 }
 
-module.exports = { init, step, decision, middleware, flush };
+module.exports = { init, step, decision, caught, measure, loop, handoff, pickup, middleware, flush };

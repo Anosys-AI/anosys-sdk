@@ -14,7 +14,7 @@ const NODE_TYPES = new Set([
   'parallel_fork', 'parallel_join', 'retry_wrapper', 'external_api', 'db', 'cache', 'queue', 'storage', 'terminal',
 ]);
 const EDGE_TYPES = new Set([
-  'invokes', 'awaits', 'spawns_parallel', 'joins', 'reads', 'writes', 'retries', 'falls_back_to', 'on_error',
+  'invokes', 'awaits', 'spawns_parallel', 'spawns_async', 'joins', 'reads', 'writes', 'retries', 'falls_back_to', 'on_error',
   'conditional', 'delegates', 'selects_tool', 'navigates',
 ]);
 const MAX_ID = 128;
@@ -57,6 +57,26 @@ function outcomeLabel(value) {
   return 'other';
 }
 
+const FAILED_STATUS = new Set(['fail', 'failed', 'failure', 'error', 'errored']);
+
+/**
+ * A result that says it failed without throwing: a plain object with `ok: false`,
+ * `success: false` or a `status` of fail/failed/failure/error. Returns the attributes to add
+ * (a class name only, from `error.code`/`error.class`/`error.name` or `code`), or null.
+ */
+function reportedFailure(value) {
+  try {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return null;
+    const status = typeof value.status === 'string' ? value.status.toLowerCase() : '';
+    if (value.ok !== false && value.success !== false && !FAILED_STATUS.has(status)) return null;
+    const e = value.error && typeof value.error === 'object' ? value.error : {};
+    const named = [e.code, e.class, e.name, value.code].find((v) => typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(v));
+    return { 'error.type': named || 'ReportedFailure', 'anosys.reported_failure': true };
+  } catch { return null; }
+}
+
 /** One part of a route template: `{order_id:int}`, `<int:order_id>` and `:order_id(\d+)` are `order_id`. */
 function segment(part) {
   return trim(part
@@ -84,6 +104,11 @@ function routeId(method, template) {
 }
 
 /** One span as an AnoSys record (the same columns every AnoSys exporter writes). Times in ms, ids in hex. */
+const AI_CALL_KEYS = [
+  'gen_ai.operation.name', 'gen_ai.provider.name', 'gen_ai.system', 'gen_ai.request.model', 'gen_ai.response.model',
+  'gen_ai.response.finish_reasons', 'gen_ai.usage.input_tokens', 'gen_ai.usage.output_tokens',
+];
+
 function buildRecord({ name, traceId, spanId, parentId, start, end, attributes, resource, status = 'OK', kind = 'INTERNAL' }) {
   const data = {
     otel_record_type: 'AnoSys Trace',
@@ -101,6 +126,10 @@ function buildRecord({ name, traceId, spanId, parentId, start, end, attributes, 
     status_code: status,
     'server.address': attributes['server.address'] || attributes['net.peer.name'],
     'error.type': attributes['error.type'],
+    // an AI call's operation, provider, model and token counts have columns of their own, so they
+    // stay at the metadata level, where the attributes (content) are left out
+    ...Object.fromEntries(AI_CALL_KEYS.filter((k) => attributes[k] !== undefined && attributes[k] !== null)
+      .map((k) => [k, Array.isArray(attributes[k]) ? JSON.stringify(attributes[k]) : attributes[k]])),
     'service.name': resource['service.name'] || 'unknown_service',
     attributes: JSON.stringify(attributes),
     otel_resource: JSON.stringify(resource),
@@ -115,5 +144,5 @@ function buildRecord({ name, traceId, spanId, parentId, start, end, attributes, 
 }
 
 module.exports = {
-  EDGE_TYPES, LAYER_TYPES, NODE_TYPES, buildRecord, cleanId, layerOf, mask, outcomeLabel, routeId, stepAttributes,
+  EDGE_TYPES, LAYER_TYPES, NODE_TYPES, buildRecord, cleanId, layerOf, mask, outcomeLabel, reportedFailure, routeId, stepAttributes,
 };

@@ -97,6 +97,10 @@ STRUCTURAL_KEYS = (
     # xRay 2.4: counts and class names only
     "anosys.swallowed_count",
     "anosys.swallowed_type",
+    "anosys.reported_failure",
+    "anosys.ended_by",
+    "anosys.handoff_out",
+    "anosys.handoff_in",
     "anosys.size",
     "anosys.iterations",
     "anosys.fault_test",
@@ -116,6 +120,9 @@ STRUCTURAL_KEYS = (
     "gen_ai.prompt.name",
     "gen_ai.request.parameters.text.format.name",
     "gen_ai.request.parameters.response_format.json_schema.name",
+    # xRay 2.4: which thread or task ran a step
+    "thread.id",
+    "anosys.task",
 )
 # Also in the structural column, from content_fingerprint: anosys.prompt_hash,
 # anosys.system_hash and anosys.input_chars (hashes and a length, never the text).

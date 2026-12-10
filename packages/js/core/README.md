@@ -69,13 +69,35 @@ Every request becomes one trace, named after its route, with your steps, AI call
 inside it. To add a database client, install its OpenTelemetry instrumentation; it is found on its
 own, as long as `xray.mjs` runs before the client is imported. If your app sets up OpenTelemetry
 itself, call `init` after that. Call `await xray.flush()` before `process.exit()` or at the end of
-a serverless handler.
+a serverless handler (records left unsent at `process.exit()` are kept for the next start).
+
+Optional, inside a step:
+
+```js
+let rates;
+try { rates = await loadRates(); } catch (e) {
+  xray.caught(e);                    // the step hid an error behind a fallback: counted, still OK
+  rates = DEFAULT_RATES;
+}
+for (const page of xray.loop(pages)) { /* ... */ }  // how many turns, as one number (and the array's length as the size)
+xray.measure({ size: rows.length }); // or set the size and iterations yourself
+xray.handoff(job.id);                // work queued to run later; call xray.pickup(job.id) in the step that runs it
+```
+
+A step that returns a plain object saying it failed (`ok: false`, `success: false`, or `status`
+`fail`/`failed`/`error`) ends as failed, with only the error's class or code kept. If the process
+ends with `process.exit()` while steps are still open, they end there (marked as cut off by the exit)
+and what was not sent yet is kept in a private file under `~/.anosys/xray-spool` that the app's next
+start sends (`ANOSYS_SPOOL=0` turns this off, `ANOSYS_SPOOL_DIR` moves it).
 
 Steps in `anosys-map.json` can also say what they are for: `"role"` (`source` where outside input
 enters, `guard` where it is checked, `sink` where it must not arrive unchecked), `"budget_ms"` (how
 long the step should take) and `"complexity"`. Steps that run side by side share a `"parallel_group"`
 (an id, on the step or on the link into it), and a ui step's `"match_keys"` (`id`, `section`,
 `routes`, `pages`) tie web clicks and page views to it; neither is sent in masked sharing.
+
+Set `ANOSYS_FAULT_TEST=1` for runs that force failures on purpose: they show which error
+paths work and stay out of error rates and latency.
 
 Check the setup, then send the app map once (`anosys-map.json` in your repository lists the app's steps and how they connect; your app never reads it):
 
@@ -89,7 +111,7 @@ Good to know:
 
 - `init` never raises. With no `ANOSYS_API_KEY`, or with `ANOSYS_ENABLED=false`, nothing is traced and your app runs as before.
 - Set `ANOSYS_DRY_RUN=true` in test suites: everything starts as usual, with or without a key, and nothing is sent.
-- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
+- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not; `caught`, `measure` and `loop` add counts and error class names only; `handoff` and `pickup` keep a keyed hash of the id. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
 - AI calls are recorded by the integration for your AI library, at its own collection level. The HTTP request behind one is shown only when it failed, such as a rate limit.
 - Outgoing calls get no extra headers. If your own services call each other and should share a trace, pass `propagate: true` to `init` or set `ANOSYS_PROPAGATE=true`. If your app already propagates with OpenTelemetry, that stays as it is, and HTTP calls are traced only where your own setup does it.
 - Requests are named after their route: `GET /orders/{id}` is `api.orders.get_id`, and `GET /api/v1/orders/{id}` is `api.api_v1_orders.get_id`.

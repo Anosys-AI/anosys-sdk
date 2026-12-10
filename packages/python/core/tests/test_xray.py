@@ -248,6 +248,86 @@ def test_steps_run_in_parallel_without_mixing(live):
     assert {s.parent.span_id for s in live() if s.name == "fn.a.d"} == parents and len(parents) == 5
 
 
+def test_caught_errors_sizes_and_loops(live):
+    @xray.step("fn.a.fetch")
+    def fetch(rows):
+        try:
+            raise TimeoutError("secret")
+        except TimeoutError as e:
+            xray.caught(e)
+        xray.caught(KeyError)
+        xray.measure(size=len(rows), iterations=2)
+        return [r for r in xray.loop(rows)] + [r for r in xray.loop(iter(rows))]
+
+    assert fetch([1, 2, 3]) == [1, 2, 3, 1, 2, 3]
+    with xray.step("fn.a.plain"):
+        xray.caught("not an error")
+        xray.measure(size=-1, iterations=True)
+    span, plain = live()
+    a = span.attributes
+    assert (a["anosys.swallowed_count"], a["anosys.swallowed_type"]) == (2, "KeyError")
+    assert (a["anosys.size"], a["anosys.iterations"]) == (3, 2 + 3 + 3)
+    assert span.status.status_code.name == "OK" and "error.type" not in a
+    assert plain.attributes["anosys.swallowed_count"] == 1 and "anosys.swallowed_type" not in plain.attributes
+    assert "anosys.size" not in plain.attributes and "anosys.iterations" not in plain.attributes
+    assert not any("secret" in s.to_json() for s in live())
+
+
+def test_a_step_whose_result_says_it_failed_ends_as_failed(live):
+    @xray.step("fn.a.lint")
+    def lint():
+        return {"phase": "lint", "status": "fail", "error": {"class": "InternalError", "message": "secret path"}}
+
+    @xray.step("fn.a.fetch")
+    async def fetch():
+        return {"ok": False, "code": "not_found"}
+
+    @xray.step("fn.a.fine")
+    def fine(value):
+        return value
+
+    lint()
+    asyncio.run(fetch())
+    fine({"status": "partial"})
+    fine([{"ok": False}])
+    failed, fetched, partial, listed = live()
+    assert failed.status.status_code.name == "ERROR"
+    assert (failed.attributes["error.type"], failed.attributes["anosys.reported_failure"]) == ("InternalError", True)
+    assert "secret" not in str(dict(failed.attributes))
+    assert (fetched.status.status_code.name, fetched.attributes["error.type"]) == ("ERROR", "not_found")
+    assert partial.status.status_code.name == "OK" and listed.status.status_code.name == "OK"
+
+
+def test_caught_measure_and_loop_do_nothing_when_off():
+    xray.caught(ValueError())
+    xray.measure(size=1)
+    assert list(xray.loop([1, 2])) == [1, 2]
+
+
+def test_steps_say_which_thread_and_task_ran_them(live):
+    import threading
+
+    with xray.step("fn.a.sync"):
+        pass
+
+    async def main():
+        with xray.step("fn.a.async"):
+            pass
+
+    asyncio.run(main())
+    sync, run_async = live()
+    assert sync.attributes["thread.id"] == threading.get_native_id() and "anosys.task" not in sync.attributes
+    assert run_async.attributes["anosys.task"].startswith("Task-")
+
+
+@pytest.mark.parametrize("value, on", [("1", True), ("true", True), ("", False), ("0", False)])
+def test_fault_test_runs_are_labelled(monkeypatch, value, on):
+    from anosys_sdk_core.xray import _runtime
+
+    monkeypatch.setenv("ANOSYS_FAULT_TEST", value)
+    assert ("anosys.fault_test" in _runtime._resource("app-1", "shop", "prod", "structure", "minimal")) is on
+
+
 def test_a_telemetry_failure_never_reaches_the_app(monkeypatch):
     from anosys_sdk_core.xray import _runtime
 
@@ -712,3 +792,23 @@ def test_map_command(run, server, tmp_path):
     target.write_text(json.dumps({"version": 1}))
     code, out, _ = run(None, "map")
     assert code == 1 and 'FIX   "app_id" is missing' in out
+
+
+def test_background_work_can_be_declared_with_the_spawns_async_edge():
+    from anosys_sdk_core.xray import _names
+    assert _names.step_attributes("fn.index.embed", edge="spawns_async")["anosys.edge_type"] == "spawns_async"
+    assert _names.step_attributes("fn.index.embed", edge="later")["anosys.edge_type"] == "invokes"
+
+
+def test_handoff_and_pickup_keep_only_a_keyed_hash_that_matches_js(live):
+    with xray.step("fn.a.queue"):
+        xray.handoff(104)
+    with xray.step("fn.a.worker"):
+        xray.pickup("104")
+    xray.handoff(104)  # outside a step: nothing
+    queued, ran = live()
+    from anosys_sdk_core.xray._notes import handoff_token
+    token = queued.attributes["anosys.handoff_out"]
+    assert token == ran.attributes["anosys.handoff_in"] and len(token) == 16 and "104" not in token
+    assert handoff_token(104, type("S", (), {"attributes": {"anosys.app_id": "app-1"}})()) == "93a831388bafbb99"
+    assert handoff_token(None) is None and handoff_token(True) is None and handoff_token("x" * 600) is None
