@@ -166,6 +166,11 @@ function endScope(scope, { error = null, failed = false, attributes = {} } = {})
     for (const [key, value] of Object.entries(attributes)) {
       if (value !== null && value !== undefined) scope.span.setAttribute(key, value);
     }
+    if (!failed && !error && scope.span.attributes?.['anosys.verdict'] === 'bad') { // xray.outcome({ ok: false })
+      failed = true;
+      scope.span.setAttribute('error.type', 'BadOutcome');
+      scope.span.setAttribute('anosys.reported_failure', true);
+    }
     if (error && !failed) {
       const name = error.thrown?.constructor?.name;
       scope.span.setAttribute('error.type', typeof name === 'string' && name ? name.slice(0, 128) : 'Error');

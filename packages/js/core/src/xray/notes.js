@@ -4,6 +4,7 @@
 
 const { otelApi } = require('../suppress.js');
 const { state } = require('./runtime.js');
+const { outcomeLabel } = require('./names.js');
 
 const TYPE = /^[A-Za-z_$][A-Za-z0-9_$]{0,99}$/;
 
@@ -112,4 +113,53 @@ function pickup(id) {
   } catch { /* telemetry only */ }
 }
 
-module.exports = { caught, cleanType, handoff, handoffToken, loop, measure, pickup };
+/** A short reason label such as `'wrong_answer'`, or null; anything that could be data is left out. */
+function reasonLabel(reason) {
+  if (reason === null || reason === undefined) return null;
+  const label = outcomeLabel(reason);
+  return label === 'other' || label === 'none' ? null : label;
+}
+
+/**
+ * The step produced a result (an answer, a saved record, a generated file) that may be judged
+ * later: `xray.result(answerId)`. Pair it with `xray.outcome({ ok: false, of: answerId })` where
+ * the verdict arrives. The id is kept only as a keyed hash.
+ */
+function result(id) {
+  try {
+    const span = current();
+    const token = span && handoffToken(id, span);
+    if (token) span.setAttribute('anosys.result_ref', token);
+  } catch { /* telemetry only */ }
+}
+
+/**
+ * Whether the work was right, which a step can know without anything throwing: a check found
+ * the answer wrong or out of date, a user corrected it, an evaluation rejected it.
+ *
+ *   xray.outcome({ ok: false, reason: 'wrong_answer' })        // about the step running now: it ends as failed
+ *   xray.outcome({ ok: false, reason: 'corrected', of: id })   // about an earlier xray.result(id), maybe in another request
+ *
+ * `reason` is a short code-level label; `ok` defaults to false. Only labels and keyed hashes are kept.
+ */
+function outcome({ ok = false, reason = null, of = undefined } = {}) {
+  try {
+    const span = current();
+    if (!span) return;
+    const verdict = ok === true ? 'good' : 'bad';
+    const label = reasonLabel(reason);
+    if (of !== undefined) {
+      const token = handoffToken(of, span);
+      if (!token) return;
+      span.setAttribute('anosys.feedback_for', token);
+      span.setAttribute('anosys.feedback', verdict);
+      if (label) span.setAttribute('anosys.feedback_reason', label);
+      return;
+    }
+    if (span.attributes?.['anosys.verdict'] === 'bad' && verdict === 'good') return; // a bad verdict stays
+    span.setAttribute('anosys.verdict', verdict);
+    if (label) span.setAttribute('anosys.verdict_reason', label);
+  } catch { /* telemetry only */ }
+}
+
+module.exports = { caught, cleanType, handoff, handoffToken, loop, measure, outcome, pickup, result };

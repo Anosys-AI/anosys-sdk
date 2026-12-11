@@ -2,7 +2,7 @@
 from typing import Any, Iterable, Iterator, Optional
 
 from anosys_sdk_core.xray import _runtime
-from anosys_sdk_core.xray._names import clean_type
+from anosys_sdk_core.xray._names import clean_type, outcome_label
 
 _MAX = 2**53  # the largest count that survives JSON intact
 
@@ -133,5 +133,65 @@ def pickup(id: Any) -> None:
         token = handoff_token(id, span) if span is not None else None
         if token:
             span.set_attribute("anosys.handoff_in", token)
+    except Exception:
+        pass
+
+
+def _reason(reason: Any) -> Optional[str]:
+    """A short reason label such as ``"wrong_answer"``, or None; anything that could be data is left out."""
+    if reason is None:
+        return None
+    label = outcome_label(reason)
+    return None if label in ("other", "none") else label
+
+
+def result(id: Any) -> None:
+    """
+    The step produced a result (an answer, a saved record, a generated file) that may be judged later:
+    ``xray.result(answer_id)``. Pair it with ``xray.outcome(ok=False, of=answer_id)`` where the verdict
+    arrives. The id is kept only as a keyed hash.
+    """
+    try:
+        span = _current()
+        token = handoff_token(id, span) if span is not None else None
+        if token:
+            span.set_attribute("anosys.result_ref", token)
+    except Exception:
+        pass
+
+
+_UNSET = object()
+
+
+def outcome(ok: bool = False, reason: Any = None, of: Any = _UNSET) -> None:
+    """
+    Whether the work was right, which a step can know without anything raising: a check found the
+    answer wrong or out of date, a user corrected it, an evaluation rejected it.
+
+        xray.outcome(ok=False, reason="wrong_answer")         # about the step running now: it ends as failed
+        xray.outcome(ok=False, reason="corrected", of=id)     # about an earlier xray.result(id), maybe in another request
+
+    ``reason`` is a short code-level label. Only labels and keyed hashes are kept.
+    """
+    try:
+        span = _current()
+        if span is None:
+            return
+        verdict = "good" if ok is True else "bad"
+        label = _reason(reason)
+        if of is not _UNSET:
+            token = handoff_token(of, span)
+            if not token:
+                return
+            span.set_attribute("anosys.feedback_for", token)
+            span.set_attribute("anosys.feedback", verdict)
+            if label:
+                span.set_attribute("anosys.feedback_reason", label)
+            return
+        if (getattr(span, "attributes", None) or {}).get("anosys.verdict") == "bad" and verdict == "good":
+            return  # a bad verdict stays
+        span.set_attribute("anosys.verdict", verdict)
+        if label:
+            span.set_attribute("anosys.verdict_reason", label)
     except Exception:
         pass

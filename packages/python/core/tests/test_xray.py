@@ -800,6 +800,27 @@ def test_background_work_can_be_declared_with_the_spawns_async_edge():
     assert _names.step_attributes("fn.index.embed", edge="later")["anosys.edge_type"] == "invokes"
 
 
+def test_outcome_fails_the_step_or_points_at_an_earlier_result(live):
+    with xray.step("agent.a.answer"):
+        xray.result("ans-7")
+        xray.outcome(ok=False, reason="wrong_answer")
+        xray.outcome(ok=True)
+    with xray.step("api.a.feedback"):
+        xray.outcome(ok=False, reason="user corrected it", of="ans-7")
+    with xray.step("fn.a.fine"):
+        xray.outcome(ok=True, reason="checked")
+    xray.outcome(ok=False)  # outside a step: nothing
+    bad, later, fine = live()
+    from opentelemetry.trace import StatusCode
+    assert bad.status.status_code == StatusCode.ERROR
+    assert bad.attributes["anosys.verdict"] == "bad" and bad.attributes["anosys.verdict_reason"] == "wrong_answer"
+    assert bad.attributes["error.type"] == "BadOutcome"
+    assert later.status.status_code == StatusCode.OK
+    assert later.attributes["anosys.feedback_for"] == bad.attributes["anosys.result_ref"]
+    assert later.attributes["anosys.feedback"] == "bad" and "anosys.feedback_reason" not in later.attributes
+    assert fine.status.status_code == StatusCode.OK and fine.attributes["anosys.verdict"] == "good"
+
+
 def test_handoff_and_pickup_keep_only_a_keyed_hash_that_matches_js(live):
     with xray.step("fn.a.queue"):
         xray.handoff(104)

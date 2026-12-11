@@ -10,6 +10,7 @@
  *   xray.decision('fn.refund.check', 'approved');
  *   try { ... } catch (e) { xray.caught(e); ... }  // an error the step hid behind a fallback
  *   for (const page of xray.loop(pages)) { ... }   // counts turns; or xray.measure({ size: rows.length })
+ *   xray.outcome({ ok: false, reason: 'wrong_answer' })  // the work was wrong though nothing threw
  *
  * `init` never throws and never changes what the app does. Without an API key, or with
  * ANOSYS_ENABLED=false, everything here does nothing. Only ids, types, statuses and timings are
@@ -21,7 +22,7 @@
 const { anosysSessionMiddleware } = require('../session.js');
 const { routeTemplate } = require('./express.js');
 const { cleanId, outcomeLabel, reportedFailure, routeId, stepAttributes } = require('./names.js');
-const { caught, handoff, pickup, loop, measure } = require('./notes.js');
+const { caught, handoff, pickup, loop, measure, outcome, result } = require('./notes.js');
 const { endScope, flush, openScope, shown, start, state, tell } = require('./runtime.js');
 
 /** Start xRay. Call it once, when the app starts; calling it again changes nothing. True when tracing is on. */
@@ -148,4 +149,4 @@ function middleware() {
   };
 }
 
-module.exports = { init, step, decision, caught, measure, loop, handoff, pickup, middleware, flush };
+module.exports = { init, step, decision, caught, measure, loop, handoff, pickup, result, outcome, middleware, flush };

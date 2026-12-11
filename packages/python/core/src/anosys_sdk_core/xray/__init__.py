@@ -28,7 +28,7 @@ from typing import Any
 
 from anosys_sdk_core.xray._http import django_middleware
 from anosys_sdk_core.xray._runtime import flush, start as _start, tell as _tell
-from anosys_sdk_core.xray._notes import caught, handoff, loop, measure, pickup
+from anosys_sdk_core.xray._notes import caught, handoff, loop, measure, outcome, pickup, result
 from anosys_sdk_core.xray._steps import decision, step
 
 
@@ -57,4 +57,4 @@ def init(app: Any = None, app_id: Any = None, service: Any = None, env: Any = No
         return False
 
 
-__all__ = ["init", "step", "decision", "caught", "measure", "loop", "handoff", "pickup", "flush", "django_middleware"]
+__all__ = ["init", "step", "decision", "caught", "measure", "loop", "handoff", "pickup", "result", "outcome", "flush", "django_middleware"]

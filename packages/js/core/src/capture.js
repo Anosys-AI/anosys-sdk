@@ -66,6 +66,13 @@ const STRUCTURAL_KEYS = [
   'anosys.ended_by',
   'anosys.handoff_out',
   'anosys.handoff_in',
+  // xRay 2.5: verdicts on results, labels and keyed hashes only
+  'anosys.verdict',
+  'anosys.verdict_reason',
+  'anosys.result_ref',
+  'anosys.feedback_for',
+  'anosys.feedback',
+  'anosys.feedback_reason',
   'anosys.size',
   'anosys.iterations',
   'anosys.fault_test',

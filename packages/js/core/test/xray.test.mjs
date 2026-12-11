@@ -224,6 +224,27 @@ describe('xray.step keeps functions as they are', () => {
     assert.equal(handoffToken({ id: 1 }), null);
   });
 
+  it('outcome: a bad verdict ends the step as failed; a later one points at the result by keyed hash', { skip: !OTEL }, () => {
+    const { trace } = require('@opentelemetry/api');
+    const spans = [];
+    const answer = xray.step('agent.a.answer', () => { xray.result('ans-7'); xray.outcome({ ok: false, reason: 'wrong_answer' }); xray.outcome({ ok: true }); spans.push(trace.getActiveSpan()); return 'x'; });
+    assert.equal(answer(), 'x');
+    xray.step('api.a.feedback', () => { xray.outcome({ ok: false, reason: 'user corrected it', of: 'ans-7' }); spans.push(trace.getActiveSpan()); })();
+    xray.step('fn.a.fine', () => { xray.outcome({ ok: true, reason: 'checked' }); spans.push(trace.getActiveSpan()); })();
+    const [bad, later, fine] = spans;
+    assert.equal(bad.status.code, 2);
+    assert.equal(bad.attributes['anosys.verdict'], 'bad');
+    assert.equal(bad.attributes['anosys.verdict_reason'], 'wrong_answer');
+    assert.equal(bad.attributes['error.type'], 'BadOutcome');
+    assert.equal(later.status.code, 1);
+    assert.equal(later.attributes['anosys.feedback_for'], bad.attributes['anosys.result_ref']);
+    assert.equal(later.attributes['anosys.feedback'], 'bad');
+    assert.equal(later.attributes['anosys.feedback_reason'], undefined); // not a label: could be data
+    assert.equal(fine.status.code, 1);
+    assert.equal(fine.attributes['anosys.verdict'], 'good');
+    xray.outcome({ ok: false }); // outside a step: nothing
+  });
+
   it('caught, measure and loop do nothing outside a step', () => {
     xray.caught(new Error('x'));
     xray.measure({ size: 1 });

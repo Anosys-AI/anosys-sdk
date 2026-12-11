@@ -9,6 +9,13 @@
 
 # Release notes
 
+## Anosys.ai SDK 2.5.0 — unreleased
+
+xRay (`anosys-sdk-core`, Python and JavaScript):
+
+- **Work that was wrong though nothing failed.** `xray.outcome(ok=False, reason="wrong_answer")` (JavaScript: `xray.outcome({ ok: false, reason: 'wrong_answer' })`) in a step that finds its own result wrong, out of date or rejected ends the step as failed, so it counts with the other failures. `ok=True` records a good result.
+- **Verdicts that arrive later.** `xray.result(id)` in the step that produced a result, and `xray.outcome(ok=False, reason="corrected", of=id)` where a user, a check or an evaluation later judges it, even in another request. The verdict is counted against the step that produced the result. Only a keyed hash of the id and short labels are kept.
+
 ## Anosys.ai SDK 2.4.1 — December 2026
 
 - **Nothing written to disk by default** (JavaScript `anosys-sdk-core`). Keeping records that a `process.exit()` cut off, for the app's next start, is now opt-in: set `ANOSYS_SPOOL=1` to turn it on (`ANOSYS_SPOOL_DIR` moves it). In 2.4.0 it was on by default.

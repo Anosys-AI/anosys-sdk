@@ -82,6 +82,8 @@ try { rates = await loadRates(); } catch (e) {
 for (const page of xray.loop(pages)) { /* ... */ }  // how many turns, as one number (and the array's length as the size)
 xray.measure({ size: rows.length }); // or set the size and iterations yourself
 xray.handoff(job.id);                // work queued to run later; call xray.pickup(job.id) in the step that runs it
+xray.outcome({ ok: false, reason: 'wrong_answer' }); // the work was wrong though nothing threw: the step ends as failed
+xray.result(answer.id);              // a result judged later; then xray.outcome({ ok: false, reason: 'corrected', of: answer.id })
 ```
 
 A step that returns a plain object saying it failed (`ok: false`, `success: false`, or `status`
@@ -111,7 +113,7 @@ Good to know:
 
 - `init` never raises. With no `ANOSYS_API_KEY`, or with `ANOSYS_ENABLED=false`, nothing is traced and your app runs as before.
 - Set `ANOSYS_DRY_RUN=true` in test suites: everything starts as usual, with or without a key, and nothing is sent.
-- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not; `caught`, `measure` and `loop` add counts and error class names only; `handoff` and `pickup` keep a keyed hash of the id. A decision's outcome must be a short label such as `approved`; anything else is sent as `other`.
+- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not; `caught`, `measure` and `loop` add counts and error class names only; `handoff`, `pickup`, `result` and `outcome(of)` keep a keyed hash of the id. A decision's outcome and an outcome's reason must be a short label such as `approved`; a decision's other values are sent as `other`, and an outcome's are left out.
 - AI calls are recorded by the integration for your AI library, at its own collection level. The HTTP request behind one is shown only when it failed, such as a rate limit.
 - Outgoing calls get no extra headers. If your own services call each other and should share a trace, pass `propagate: true` to `init` or set `ANOSYS_PROPAGATE=true`. If your app already propagates with OpenTelemetry, that stays as it is, and HTTP calls are traced only where your own setup does it.
 - Requests are named after their route: `GET /orders/{id}` is `api.orders.get_id`, and `GET /api/v1/orders/{id}` is `api.api_v1_orders.get_id`.
