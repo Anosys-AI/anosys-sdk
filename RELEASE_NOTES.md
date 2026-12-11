@@ -9,7 +9,7 @@
 
 # Release notes
 
-## Anosys.ai SDK 2.5.0 — unreleased
+## Anosys.ai SDK 2.5.0 — December 2026
 
 xRay (`anosys-sdk-core`, Python and JavaScript):
 
