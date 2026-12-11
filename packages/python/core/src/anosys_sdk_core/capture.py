@@ -108,6 +108,8 @@ STRUCTURAL_KEYS = (
     "anosys.feedback_for",
     "anosys.feedback",
     "anosys.feedback_reason",
+    # xRay 2.5: an error's own short code (ECONNRESET, revision_conflict), never its message
+    "error.code",
     "anosys.size",
     "anosys.iterations",
     "anosys.fault_test",
@@ -152,6 +154,7 @@ _STRUCTURAL_RULES = {
     "gen_ai.request.parameters.response_format.json_schema.name": lambda v: bool(_NAME.match(v)),
     "http.response.status_code": lambda v: bool(_STATUS.match(v)) and 100 <= int(v) <= 599,
     "http.status_code": lambda v: bool(_STATUS.match(v)) and 100 <= int(v) <= 599,
+    "error.code": lambda v: bool(re.match(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}\Z", v)),
 }
 
 

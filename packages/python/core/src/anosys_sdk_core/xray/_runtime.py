@@ -231,6 +231,11 @@ class Scope:
                     self.span.set_attribute(key, value)
             if isinstance(error, Exception):  # a cancelled task or a closed generator is not an error
                 self.span.set_attribute("error.type", type(error).__name__)
+                from anosys_sdk_core.xray._names import error_code
+
+                code = error_code(error)
+                if code:
+                    self.span.set_attribute("error.code", code)
                 failed = True
             elif not failed and (getattr(self.span, "attributes", None) or {}).get("anosys.verdict") == "bad":
                 self.span.set_attribute("error.type", "BadOutcome")  # xray.outcome(ok=False)

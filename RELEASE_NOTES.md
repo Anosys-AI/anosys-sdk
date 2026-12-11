@@ -15,6 +15,7 @@ xRay (`anosys-sdk-core`, Python and JavaScript):
 
 - **Work that was wrong though nothing failed.** `xray.outcome(ok=False, reason="wrong_answer")` (JavaScript: `xray.outcome({ ok: false, reason: 'wrong_answer' })`) in a step that finds its own result wrong, out of date or rejected ends the step as failed, so it counts with the other failures. `ok=True` records a good result.
 - **Verdicts that arrive later.** `xray.result(id)` in the step that produced a result, and `xray.outcome(ok=False, reason="corrected", of=id)` where a user, a check or an evaluation later judges it, even in another request. The verdict is counted against the step that produced the result. Only a keyed hash of the id and short labels are kept.
+- **Why a step failed.** A failed step now also keeps the error's own short code (`error.code`, such as `ECONNRESET` or `revision_conflict`) when the error has one, so a refused request can be told apart from an outage. Never the message.
 
 ## Anosys.ai SDK 2.4.1 — December 2026
 

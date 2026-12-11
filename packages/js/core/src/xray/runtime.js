@@ -10,7 +10,7 @@ const { activeProvider, propagates, setPropagation } = require('../propagation.j
 const { appSwitch } = require('../privacy.js');
 const { AnosysSessionSpanProcessor } = require('../session.js');
 const { optional, otelApi } = require('../suppress.js');
-const { mask } = require('./names.js');
+const { errorCode, mask } = require('./names.js');
 
 const log = createLogger('xray');
 const ENVS = { production: 'prod', development: 'dev', stage: 'staging' };
@@ -174,6 +174,8 @@ function endScope(scope, { error = null, failed = false, attributes = {} } = {})
     if (error && !failed) {
       const name = error.thrown?.constructor?.name;
       scope.span.setAttribute('error.type', typeof name === 'string' && name ? name.slice(0, 128) : 'Error');
+      const code = errorCode(error.thrown);
+      if (code) scope.span.setAttribute('error.code', code);
     }
     scope.span.setStatus({ code: failed || error ? 2 : 1 });
     scope.span.end();

@@ -821,6 +821,21 @@ def test_outcome_fails_the_step_or_points_at_an_earlier_result(live):
     assert fine.status.status_code == StatusCode.OK and fine.attributes["anosys.verdict"] == "good"
 
 
+def test_a_failed_step_keeps_the_error_code_never_the_message(live):
+    class Conflict(Exception):
+        def __init__(self, code):
+            super().__init__("page changed: secret text")
+            self.code = code
+
+    for code in ("revision_conflict", "has a space"):
+        with pytest.raises(Conflict):
+            with xray.step("fn.a.save"):
+                raise Conflict(code)
+    good, bad = live()
+    assert good.attributes["error.type"] == "Conflict" and good.attributes["error.code"] == "revision_conflict"
+    assert "error.code" not in bad.attributes
+
+
 def test_handoff_and_pickup_keep_only_a_keyed_hash_that_matches_js(live):
     with xray.step("fn.a.queue"):
         xray.handoff(104)

@@ -180,6 +180,16 @@ def reported_failure(value: Any) -> Optional[Dict[str, Any]]:
         error = value.get("error") if isinstance(value.get("error"), dict) else {}
         named = next((v for v in (error.get("code"), error.get("class"), error.get("name"), value.get("code"))
                       if isinstance(v, str) and _CLASS.match(v)), None)
-        return {"error.type": named or "ReportedFailure", "anosys.reported_failure": True}
+        code = next((v for v in (error.get("code"), value.get("code")) if isinstance(v, str) and _CLASS.match(v)), None)
+        return {"error.type": named or "ReportedFailure", "error.code": code, "anosys.reported_failure": True}
+    except Exception:
+        return None
+
+
+def error_code(error: Any) -> Optional[str]:
+    """The error's own short code (``error.code``, e.g. ECONNRESET, revision_conflict), or None; never a message."""
+    try:
+        code = getattr(error, "code", None)
+        return code if isinstance(code, str) and _CLASS.match(code) else None
     except Exception:
         return None

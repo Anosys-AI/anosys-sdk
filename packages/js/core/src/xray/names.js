@@ -57,6 +57,17 @@ function outcomeLabel(value) {
   return 'other';
 }
 
+/** A short code-level error code such as `ECONNRESET` or `revision_conflict`: never a message. */
+const CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+/** The error's own short code (`error.code`), or null: libraries set one (ECONNRESET, rate_limit_exceeded); it carries no message text. */
+function errorCode(thrown) {
+  try {
+    const code = thrown && typeof thrown === 'object' ? thrown.code : null;
+    return typeof code === 'string' && CODE.test(code) ? code : null;
+  } catch { return null; }
+}
+
 const FAILED_STATUS = new Set(['fail', 'failed', 'failure', 'error', 'errored']);
 
 /**
@@ -72,8 +83,9 @@ function reportedFailure(value) {
     const status = typeof value.status === 'string' ? value.status.toLowerCase() : '';
     if (value.ok !== false && value.success !== false && !FAILED_STATUS.has(status)) return null;
     const e = value.error && typeof value.error === 'object' ? value.error : {};
-    const named = [e.code, e.class, e.name, value.code].find((v) => typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(v));
-    return { 'error.type': named || 'ReportedFailure', 'anosys.reported_failure': true };
+    const named = [e.code, e.class, e.name, value.code].find((v) => typeof v === 'string' && CODE.test(v));
+    const code = [e.code, value.code].find((v) => typeof v === 'string' && CODE.test(v));
+    return { 'error.type': named || 'ReportedFailure', 'error.code': code || null, 'anosys.reported_failure': true };
   } catch { return null; }
 }
 
@@ -144,5 +156,5 @@ function buildRecord({ name, traceId, spanId, parentId, start, end, attributes, 
 }
 
 module.exports = {
-  EDGE_TYPES, LAYER_TYPES, NODE_TYPES, buildRecord, cleanId, layerOf, mask, outcomeLabel, reportedFailure, routeId, stepAttributes,
+  EDGE_TYPES, LAYER_TYPES, NODE_TYPES, buildRecord, cleanId, errorCode, layerOf, mask, outcomeLabel, reportedFailure, routeId, stepAttributes,
 };

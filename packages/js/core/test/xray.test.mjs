@@ -245,6 +245,20 @@ describe('xray.step keeps functions as they are', () => {
     xray.outcome({ ok: false }); // outside a step: nothing
   });
 
+  it('a failed step keeps the error\'s short code, never its message', { skip: !OTEL }, () => {
+    const { trace } = require('@opentelemetry/api');
+    const { errorCode } = require('../src/xray/names.js');
+    const spans = [];
+    const boom = (code) => xray.step('fn.a.save', () => { spans.push(trace.getActiveSpan()); throw Object.assign(new Error('page changed: secret text'), { code }); });
+    assert.throws(() => boom('revision_conflict')());
+    assert.throws(() => boom('has a space')());
+    assert.equal(spans[0].attributes['error.type'], 'Error');
+    assert.equal(spans[0].attributes['error.code'], 'revision_conflict');
+    assert.equal(spans[1].attributes['error.code'], undefined);
+    assert.equal(errorCode({ code: 42 }), null);
+    assert.equal(errorCode(null), null);
+  });
+
   it('caught, measure and loop do nothing outside a step', () => {
     xray.caught(new Error('x'));
     xray.measure({ size: 1 });
