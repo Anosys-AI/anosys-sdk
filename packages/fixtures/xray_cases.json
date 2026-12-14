@@ -59,7 +59,8 @@
     {"why": "step id", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "data.a b"}], "links": []}, "problems": ["step 1: \"id\" must look like <layer>.<area>.<name>, with layer ui, api, fn, agent, data, ext"]},
     {"why": "type", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a", "type": "thing"}], "links": []}, "problems": ["fn.a: unknown type"]},
     {"why": "twice", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}, {"id": "fn.a"}], "links": []}, "problems": ["step 2: fn.a is listed twice"]},
-    {"why": "link", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}], "links": [{"from": "fn.a", "to": "fn.b"}]}, "problems": ["link 1: fn.b is not in steps"]},
+    {"why": "link", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}], "links": [{"from": "fn.b", "to": "fn.a"}]}, "problems": ["link 1: fn.b is not in steps"]},
+    {"why": "link to a step that is not a step id", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}], "links": [{"from": "fn.a", "to": "billing"}]}, "problems": ["link 1: billing is not in steps"]},
     {"why": "link type", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a"}, {"id": "fn.b"}], "links": [{"from": "fn.a", "to": "fn.b", "type": "x"}]}, "problems": ["link 1: unknown type"]},
     {"why": "workflows", "file": {"version": 1, "app_id": "app-1", "service": "shop", "steps": [{"id": "fn.a", "workflows": "w"}], "links": []}, "problems": ["fn.a: \"workflows\" must be a list of ids"]},
     {"why": "not an object", "file": [], "problems": ["the file must hold one JSON object"]},
@@ -219,5 +220,32 @@
         {"parent": 5, "attributes": {"anosys.node_id": "fn.998dbacbad", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "on_error"}}
       ]
     }
+  },
+  "handoff_tokens": [
+    {"app_id": "APP123", "id": "job1", "token": "2b8bae4e429d5daf"},
+    {"app_id": "APP123", "id": 42, "token": "eb220c43f248da0a"},
+    {"app_id": "app-1", "id": 104, "token": "93a831388bafbb99"},
+    {"app_id": "shop-prod", "id": "ans-7", "token": "a91bd9b84c9e7090"},
+    {"app_id": "app.with:chars/+-", "id": "\u00dcn\u00efcode-id", "token": "cf70e4ac508aa481"},
+    {"app_id": "", "id": "job1", "token": "2db32ba5536d879d"}
+  ],
+  "cross_service_map": {
+    "file": {"version": 1, "app_id": "app-1", "service": "checkout",
+      "steps": [{"id": "api.checkout.post_pay", "type": "endpoint"}, {"id": "fn.checkout.price"}],
+      "links": [
+        {"from": "api.checkout.post_pay", "to": "fn.checkout.price"},
+        {"from": "api.checkout.post_pay", "to": "api.billing.post_charge", "type": "invokes"},
+        {"from": "fn.checkout.price", "to": "fn.mailer.send_receipt", "type": "spawns_async"}
+      ]},
+    "notes": [
+      "link 2: api.billing.post_charge is not in steps; it must be a step in another service's map",
+      "link 3: fn.mailer.send_receipt is not in steps; it must be a step in another service's map"
+    ],
+    "rows": [
+      {"parent": null, "attributes": {"anosys.node_id": "api.checkout.post_pay", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes"}},
+      {"parent": 0, "attributes": {"anosys.node_id": "fn.checkout.price", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "invokes"}},
+      {"parent": 0, "attributes": {"anosys.node_id": "api.billing.post_charge", "anosys.layer": "api", "anosys.node_type": "endpoint", "anosys.edge_type": "invokes"}},
+      {"parent": 1, "attributes": {"anosys.node_id": "fn.mailer.send_receipt", "anosys.layer": "fn", "anosys.node_type": "function", "anosys.edge_type": "spawns_async"}}
+    ]
   }
 }

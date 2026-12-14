@@ -144,6 +144,7 @@ async function sendMap(file, { 'dry-run': dryRun }) {
     if (e.problems.length > 50) console.log(`... and ${e.problems.length - 50} more`);
     return 1;
   }
+  for (const note of (app.notes || []).slice(0, 50)) console.log(`NOTE  ${note}`);
   const rows = appMap.records(app);
   const workflows = new Set([...app.steps.values()].flatMap((s) => s.workflows));
   console.log(`${app.steps.size} steps, ${app.links.size} links, ${workflows.size} workflows: ${rows.length} rows (${app.sharing})`);

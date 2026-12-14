@@ -98,6 +98,47 @@ describe('xray shared cases', () => {
     });
   }
 
+  it('handoff tokens match the shared vectors', () => {
+    const { keyedToken } = require('../src/xray/notes.js');
+    for (const c of CASES.handoff_tokens) assert.equal(keyedToken(c.app_id, c.id), c.token, JSON.stringify(c));
+  });
+
+  it('a map can link to another service\'s step', () => {
+    const c = CASES.cross_service_map;
+    const app = appMap.validate(c.file);
+    assert.deepEqual(app.notes, c.notes);
+    const rows = appMap.records(app, 'run-1');
+    const spans = rows.map((r) => r.otel_span_id);
+    assert.equal(rows.length, c.rows.length);
+    rows.forEach((row, i) => {
+      const a = attributes(row);
+      for (const [key, value] of Object.entries(c.rows[i].attributes)) assert.equal(a[key], value, key);
+      assert.equal(row.otel_parent_span_id ? spans.indexOf(row.otel_parent_span_id) : null, c.rows[i].parent);
+    });
+    const masked = appMap.validate({ ...c.file, sharing: 'masked' });
+    const ids = Object.values(appMap.aliases(masked)).map((v) => v.id);
+    for (const id of ['api.billing.post_charge', 'fn.mailer.send_receipt']) assert.ok(ids.includes(id), id);
+    assert.doesNotMatch(JSON.stringify(appMap.records(masked)), /billing/);
+  });
+
+  it('keeps where the service runs, never its addresses', () => {
+    const { XrayExporter, TRACER_NAME } = require('../src/xray/export.js');
+    const resource = {
+      'service.name': 's', 'cloud.provider': 'gcp', 'cloud.region': 'europe-west1', 'k8s.pod.name': 'web-1', 'k8s.namespace.name': 'shop',
+      'faas.name': 'fn', 'host.name': 'web-1', 'host.id': 'i-1', 'host.arch': 'arm64', 'host.type': 'n2',
+      'host.ip': '10.0.0.1', 'host.mac': 'aa:bb', 'process.command_line': 'secret', 'os.type': 'linux', 'host.name.extra': 'x',
+    };
+    const span = {
+      instrumentationScope: { name: TRACER_NAME }, attributes: {}, name: 'fn.a.b', kind: 0, resource: { attributes: resource },
+      spanContext: () => ({ traceId: '1'.repeat(32), spanId: '2'.repeat(16) }), startTime: [1, 0], endTime: [2, 0], status: { code: 1 },
+    };
+    const kept = JSON.parse(new XrayExporter({ 'anosys.app_id': 'a' })._record(span, 'full').otel_resource);
+    for (const key of ['cloud.provider', 'cloud.region', 'k8s.pod.name', 'k8s.namespace.name', 'faas.name', 'host.name', 'host.id', 'host.arch', 'host.type', 'service.name']) {
+      assert.equal(kept[key], resource[key], key);
+    }
+    for (const key of ['host.ip', 'host.mac', 'process.command_line', 'os.type', 'host.name.extra']) assert.equal(kept[key], undefined, key);
+  });
+
   it('says what is wrong with a map', () => {
     for (const c of CASES.bad_maps) {
       assert.throws(() => appMap.validate(c.file), (e) => { assert.deepEqual(e.problems, c.problems); return true; }, c.why);
@@ -219,7 +260,8 @@ describe('xray.step keeps functions as they are', () => {
     const token = queued.attributes['anosys.handoff_out'];
     assert.equal(token, ran.attributes['anosys.handoff_in']);
     assert.equal(token.length, 16);
-    assert.equal(handoffToken(104, { attributes: { 'anosys.app_id': 'app-1' } }), '93a831388bafbb99');
+    assert.equal(token, '0be3b8d37b6dd0b5'); // keyed with the app id given to init: 'a'
+    assert.equal(handoffToken(104, { attributes: { 'anosys.app_id': 'other' } }), '0be3b8d37b6dd0b5');
     assert.equal(handoffToken(null), null);
     assert.equal(handoffToken({ id: 1 }), null);
   });
@@ -257,6 +299,92 @@ describe('xray.step keeps functions as they are', () => {
     assert.equal(spans[1].attributes['error.code'], undefined);
     assert.equal(errorCode({ code: 42 }), null);
     assert.equal(errorCode(null), null);
+  });
+
+  it('handoff, result and outcome are keyed with the configured app id, whatever the provider', { skip: !OTEL }, () => {
+    const { trace } = require('@opentelemetry/api');
+    const { handoffToken } = require('../src/xray/notes.js');
+    const { state } = require('../src/xray/runtime.js');
+    const before = [state.appId, process.env.ANOSYS_APP_ID];
+    const spans = [];
+    try {
+      state.appId = 'APP123';
+      process.env.ANOSYS_APP_ID = 'another';
+      xray.step('fn.a.queue', () => { xray.handoff('job1'); xray.result('job1'); spans.push(trace.getActiveSpan()); })();
+      xray.step('fn.a.worker', () => { xray.pickup('job1'); xray.outcome({ ok: false, reason: 'corrected', of: 'job1' }); spans.push(trace.getActiveSpan()); })();
+      state.appId = null; // then the app's own resource, then ANOSYS_APP_ID
+      assert.equal(handoffToken('job1', { resource: { attributes: { 'anosys.app_id': 'APP123' } }, attributes: { 'anosys.app_id': 'x' } }), '2b8bae4e429d5daf');
+      delete process.env.ANOSYS_APP_ID;
+      assert.equal(handoffToken('job1'), '2db32ba5536d879d');
+    } finally {
+      [state.appId] = before;
+      if (before[1] === undefined) delete process.env.ANOSYS_APP_ID; else [, process.env.ANOSYS_APP_ID] = before;
+    }
+    const [queued, ran] = spans;
+    assert.deepEqual([queued.attributes['anosys.handoff_out'], queued.attributes['anosys.result_ref']], ['2b8bae4e429d5daf', '2b8bae4e429d5daf']);
+    assert.deepEqual([ran.attributes['anosys.handoff_in'], ran.attributes['anosys.feedback_for']], ['2b8bae4e429d5daf', '2b8bae4e429d5daf']);
+  });
+
+  it('caught keeps a type name given as text', { skip: !OTEL }, () => {
+    const { trace } = require('@opentelemetry/api');
+    const { cleanType } = require('../src/xray/notes.js');
+    const spans = [];
+    xray.step('fn.a.embed', () => { xray.caught('EmbedTimeout'); spans.push(trace.getActiveSpan()); })();
+    xray.step('fn.a.other', () => { xray.caught('Embed timed out after 30s'); xray.caught('X'.repeat(101)); spans.push(trace.getActiveSpan()); })();
+    const [named, other] = spans;
+    assert.equal(named.attributes['anosys.swallowed_type'], 'EmbedTimeout');
+    assert.deepEqual([other.attributes['anosys.swallowed_count'], other.attributes['anosys.swallowed_type']], [2, undefined]);
+    assert.deepEqual([cleanType('EmbedTimeout'), cleanType('')], ['EmbedTimeout', null]);
+  });
+
+  it('a request continues a valid incoming traceparent; anything else starts a new trace', { skip: !OTEL }, async () => {
+    const { trace, context } = require('@opentelemetry/api');
+    const { EventEmitter } = require('node:events');
+    const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const PARENT = '00f067aa0ba902b7';
+    const handle = xray.middleware();
+    const request = (headers) => new Promise((done) => {
+      const res = Object.assign(new EventEmitter(), { headersSent: true, statusCode: 200 });
+      handle({ method: 'GET', headers, originalUrl: '/x' }, res, () => {
+        const span = trace.getActiveSpan();
+        const step = xray.step('fn.a.inside', () => trace.getActiveSpan())();
+        res.emit('finish');
+        done({ span, step });
+      });
+    });
+    const cases = [
+      { traceparent: `00-${TRACE}-${PARENT}-01`, tracestate: 'vendor=v1' },
+      { traceparent: `00-${TRACE}-${PARENT}-00` }, // not sampled by the caller: still recorded
+      { traceparent: '00-zz-bad' }, { traceparent: `00-${'0'.repeat(32)}-${PARENT}-01` },
+      { traceparent: `ff-${TRACE}-${PARENT}-01` }, { traceparent: `00-${TRACE}-${PARENT}-01-extra` },
+      { traceparent: [`00-${TRACE}-${PARENT}-01`, `00-${TRACE}-${PARENT}-01`] }, { traceparent: 'x'.repeat(600) }, {},
+    ];
+    const got = [];
+    for (const headers of cases) got.push(await request(headers));
+    const ids = ({ span }) => [span.spanContext().traceId, span.parentSpanContext?.spanId ?? span.parentSpanId ?? null, span.kind];
+    assert.deepEqual(ids(got[0]), [TRACE, PARENT, 1]);
+    assert.equal(got[0].span.spanContext().traceState?.get('vendor'), 'v1');
+    assert.deepEqual(ids(got[1]), [TRACE, PARENT, 1]);
+    assert.equal(got[1].span.constructor.name === 'NonRecordingSpan', false); // a real, recorded span
+    assert.equal(got[1].span.spanContext().traceFlags & 1, 1);
+    for (const one of got.slice(2)) {
+      const [traceId, parent] = ids(one);
+      assert.notEqual(traceId, TRACE);
+      assert.equal(parent, null);
+    }
+    // the request's steps stay in the caller's trace, under the request span
+    assert.equal(got[0].step.spanContext().traceId, TRACE);
+    assert.equal(got[0].step.parentSpanContext?.spanId ?? got[0].step.parentSpanId, got[0].span.spanContext().spanId);
+    // inside the app's own server span, that span stays the parent
+    const { remoteParent } = require('../src/xray/runtime.js');
+    trace.getTracer('app').startActiveSpan('own server span', (own) => {
+      assert.equal(remoteParent(`00-${TRACE}-${PARENT}-01`), null);
+      own.end();
+    });
+    assert.equal(remoteParent(null), null);
+    assert.equal(remoteParent(42), null);
+    assert.equal(trace.getSpanContext(remoteParent(`00-${TRACE}-${PARENT}-01`, ['a=1', 'b=2'])).traceState.get('b'), '2');
+    assert.equal(context.active(), context.active());
   });
 
   it('caught, measure and loop do nothing outside a step', () => {
@@ -315,6 +443,25 @@ describe('xray in an app', { skip: !OTEL }, () => {
       assert.match(resource['service.instance.id'], /^[0-9a-f]{32}$/);
       assert.deepEqual([...new Set(records.map((r) => JSON.parse(r.otel_resource)['service.instance.id']))], [resource['service.instance.id']]);
       assert.doesNotMatch(JSON.stringify(records), /secret/);
+    });
+  }
+
+  it('express: a request with a traceparent continues the caller\'s trace', { skip: !installed('express') }, async () => {
+    const { result, records } = await app('traced', [], { ANOSYS_PROPAGATE: 'true' });
+    assert.deepEqual(result, ['ok', 'ok']);
+    const requests = records.filter((r) => r.otel_kind === 'SERVER');
+    assert.equal(requests.length, 2);
+    assert.deepEqual([requests[0].otel_trace_id, requests[0].otel_parent_span_id], ['0x4bf92f3577b34da6a3ce929d0e0e4736', '0x00f067aa0ba902b7']);
+    assert.notEqual(requests[1].otel_trace_id, '0x4bf92f3577b34da6a3ce929d0e0e4736');
+    assert.equal(requests[1].otel_parent_span_id ?? null, null);
+  });
+
+  for (const own of [false, true]) {
+    it(`the same handoff hash ${own ? 'with the app\'s own provider' : 'in the default setup'}`, async () => {
+      const { keyedToken } = require('../src/xray/notes.js');
+      const { records } = await app('handoff', [], own ? { OWN_PROVIDER: '1' } : {});
+      const queued = records.find((r) => r.otel_name === 'fn.jobs.queue');
+      assert.equal(attributes(queued)['anosys.handoff_out'], keyedToken('app-1', 'job1'));
     });
   }
 
@@ -570,6 +717,12 @@ describe('anosys-xray command', () => {
     assert.equal(code, 1);
     assert.deepEqual([stdout.trim().split('\n').length, stderr], [2, '']);
     assert.match(stdout, /can't be reached/);
+  });
+
+  it('map notes links to other services\' steps and still passes', async () => {
+    const { code, stdout } = await cli(['map', '--dry-run'], { ANOSYS_API_URL: 'http://127.0.0.1:9/x' }, folder(CASES.cross_service_map.file));
+    assert.equal(code, 0, stdout);
+    assert.deepEqual(stdout.split('\n').filter((l) => l.startsWith('NOTE')), CASES.cross_service_map.notes.map((n) => `NOTE  ${n}`));
   });
 
   it('map explains a bad file, and unknown commands print the usage', async () => {

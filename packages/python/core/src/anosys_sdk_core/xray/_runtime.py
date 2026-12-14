@@ -22,6 +22,7 @@ _lock = threading.RLock()
 _tracer: Any = None
 _processor: Any = None
 _mask_key: Optional[str] = None  # set in masked sharing: real ids are replaced by aliases
+_app_id: Optional[str] = None  # the app id given to init (or ANOSYS_APP_ID): the key of handoff and result hashes
 _told: "set[str]" = set()
 
 
@@ -123,7 +124,7 @@ def start(app: Any, propagate: Any = None, **identity: Any) -> bool:
 
 
 def _set_up(resource: Dict[str, str], propagate: Any) -> bool:
-    global _tracer, _processor, _mask_key
+    global _tracer, _processor, _mask_key, _app_id
     try:
         from opentelemetry import trace
         from opentelemetry.sdk.resources import Resource
@@ -136,6 +137,7 @@ def _set_up(resource: Dict[str, str], propagate: Any) -> bool:
         return False
     if "anosys.app_id" not in resource:
         tell("AnoSys xRay: no app_id given; spans are not tied to an app")
+    _app_id = resource.get("anosys.app_id")
     if resource.get("anosys.sharing_mode", "").lower() == "masked":
         # with no key at all, ids change with every start but real ones still never leave
         _mask_key = mask_key(resource.get("anosys.app_id")) or secrets.token_hex(16)
@@ -189,14 +191,15 @@ class Scope:
 
     __slots__ = ("span", "_context", "_token")
 
-    def __init__(self, name: str, attributes: Dict[str, Any], server: bool = False):
+    def __init__(self, name: str, attributes: Dict[str, Any], server: bool = False, parent: Any = None):
         from opentelemetry import context, trace
 
         kind = trace.SpanKind.SERVER if server else trace.SpanKind.INTERNAL
+        base = context.get_current() if parent is None else parent
         self._token: Any = None
-        self.span = _tracer.start_span(name, attributes=attributes, kind=kind,
+        self.span = _tracer.start_span(name, context=base, attributes=attributes, kind=kind,
                                        record_exception=False, set_status_on_exception=False)
-        self._context = trace.set_span_in_context(self.span, context.get_current())
+        self._context = trace.set_span_in_context(self.span, base)
 
     def enter(self) -> None:
         try:
@@ -247,8 +250,11 @@ class Scope:
             pass
 
 
-def open_scope(name: str, attributes: Dict[str, Any], server: bool = False) -> Optional[Scope]:
-    """A new span (not entered yet), or None when xRay is off or anything goes wrong."""
+def open_scope(name: str, attributes: Dict[str, Any], server: bool = False, parent: Any = None) -> Optional[Scope]:
+    """
+    A new span (not entered yet), or None when xRay is off or anything goes wrong. ``parent``: the
+    context to start it in (the caller's trace, for a request), else the current one.
+    """
     if _tracer is None or app_switch():
         return None
     try:
@@ -258,6 +264,6 @@ def open_scope(name: str, attributes: Dict[str, Any], server: bool = False) -> O
             attributes = {**attributes, "anosys.node_id": name}
             if "anosys.workflow_id" in attributes:
                 attributes["anosys.workflow_id"] = shown(attributes["anosys.workflow_id"], workflow=True)
-        return Scope(name, attributes, server)
+        return Scope(name, attributes, server, parent)
     except Exception:
         return None

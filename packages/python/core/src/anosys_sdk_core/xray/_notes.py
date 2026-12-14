@@ -36,7 +36,8 @@ def caught(error: Any = None) -> None:
     The step caught an error and carried on (a fallback, a default value, an empty answer).
 
     Call it in the ``except`` block. The step still ends as OK, but is counted as having hidden an
-    error. Only the error's class name is kept, never its message.
+    error. Only the error's class name is kept, never its message. A type name given as text,
+    ``xray.caught("EmbedTimeout")``, is kept the same way when it is a plain name.
     """
     try:
         span = _current()
@@ -94,19 +95,34 @@ def loop(items: Iterable[Any]) -> Iterator[Any]:
             pass
 
 
-def handoff_token(id: Any, span: Any = None) -> Optional[str]:
-    """A job, message or task id as a short keyed hash: the two ends match, the id itself never leaves."""
+def hash_key(span: Any = None) -> str:
+    """
+    The key of handoff and result hashes: the app id given to ``xray.init`` (or ANOSYS_APP_ID), else
+    the app id on the app's own OpenTelemetry resource. The same whichever tracer provider is in use,
+    so both ends of a handoff, and both languages, make the same hash.
+    """
+    import os
+
+    found = _runtime._app_id or (getattr(getattr(span, "resource", None), "attributes", None) or {}).get("anosys.app_id")
+    return str(found or os.environ.get("ANOSYS_APP_ID") or "")
+
+
+def keyed_token(key: str, id: Any) -> Optional[str]:
+    """HMAC-SHA256 of the id, keyed with ``key``, as its first 16 hex digits; None for an id that can't be one."""
     import hashlib
     import hmac
-    import os
 
     if isinstance(id, bool) or not isinstance(id, (str, int)):
         return None
     text = str(id)
     if not text or len(text) > 512:
         return None
-    app_id = str((getattr(span, "attributes", None) or {}).get("anosys.app_id") or os.environ.get("ANOSYS_APP_ID") or "")
-    return hmac.new(app_id.encode(), text.encode(), hashlib.sha256).hexdigest()[:16]
+    return hmac.new(str(key).encode(), text.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def handoff_token(id: Any, span: Any = None) -> Optional[str]:
+    """A job, message or task id as a short keyed hash: the two ends match, the id itself never leaves."""
+    return keyed_token(hash_key(span), id)
 
 
 def handoff(id: Any) -> None:

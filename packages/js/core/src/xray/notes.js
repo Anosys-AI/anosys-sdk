@@ -25,16 +25,23 @@ function add(span, key, amount) {
   span.setAttribute(key, Math.min(before + amount, Number.MAX_SAFE_INTEGER));
 }
 
-/** The class name of an error (or of an error class), or null; never its message. */
+/**
+ * The class name of an error (or of an error class), or a type name given as text such as
+ * `'EmbedTimeout'`, or null; never a message (text that is not a plain name is left out).
+ */
 function cleanType(error) {
-  const name = typeof error === 'function' ? error.name : (error instanceof Error ? error.constructor?.name : null);
+  let name = null;
+  if (typeof error === 'string') name = error;
+  else if (typeof error === 'function') name = error.name;
+  else if (error instanceof Error) name = error.constructor?.name;
   return typeof name === 'string' && TYPE.test(name) ? name : null;
 }
 
 /**
  * The step caught an error and carried on (a fallback, a default value, an empty answer). Call it in
  * the `catch` block. The step still ends as OK, but is counted as having hidden an error. Only the
- * error's class name is kept, never its message.
+ * error's class name is kept, never its message. A type name given as text,
+ * `xray.caught('EmbedTimeout')`, is kept the same way when it is a plain name.
  */
 function caught(error) {
   try {
@@ -81,14 +88,25 @@ function* loop(items) {
   }
 }
 
-/** A job, message or task id as a short keyed hash: the two ends match, the id itself never leaves. */
-function handoffToken(id, span) {
+/**
+ * The key of handoff and result hashes: the app id given to `xray.init` (or ANOSYS_APP_ID), else the
+ * app id on the app's own OpenTelemetry resource. The same whichever tracer provider is in use, so
+ * both ends of a handoff, and both languages, make the same hash.
+ */
+function hashKey(span) {
+  return String(state.appId || span?.resource?.attributes?.['anosys.app_id'] || process.env.ANOSYS_APP_ID || '');
+}
+
+/** HMAC-SHA256 of the id, keyed with `key`, as its first 16 hex digits; null for an id that can't be one. */
+function keyedToken(key, id) {
   if (id === null || id === undefined || (typeof id !== 'string' && typeof id !== 'number' && typeof id !== 'bigint')) return null;
   const text = String(id);
   if (!text || text.length > 512) return null;
-  const appId = String(span?.attributes?.['anosys.app_id'] || process.env.ANOSYS_APP_ID || '');
-  return require('node:crypto').createHmac('sha256', appId).update(text).digest('hex').slice(0, 16);
+  return require('node:crypto').createHmac('sha256', String(key)).update(text).digest('hex').slice(0, 16);
 }
+
+/** A job, message or task id as a short keyed hash: the two ends match, the id itself never leaves. */
+const handoffToken = (id, span) => keyedToken(hashKey(span), id);
 
 /**
  * The step hands work to something that runs it later (a job queue, a message, a scheduled task).
@@ -162,4 +180,4 @@ function outcome({ ok = false, reason = null, of = undefined } = {}) {
   } catch { /* telemetry only */ }
 }
 
-module.exports = { caught, cleanType, handoff, handoffToken, loop, measure, outcome, pickup, result };
+module.exports = { caught, cleanType, handoff, handoffToken, hashKey, keyedToken, loop, measure, outcome, pickup, result };

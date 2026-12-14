@@ -175,6 +175,8 @@ def send_map(args: Any) -> int:
         if len(e.problems) > 50:
             print(f"... and {len(e.problems) - 50} more")
         return 1
+    for note in app.get("notes", [])[:50]:
+        print(f"NOTE  {note}")
     rows = _app_map.records(app)
     workflows = {w for s in app["steps"].values() for w in s["workflows"]}
     print(f"{len(app['steps'])} steps, {len(app['links'])} links, {len(workflows)} workflows: {len(rows)} rows ({app['sharing']})")

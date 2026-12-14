@@ -33,6 +33,11 @@ def _is_id(value: Any) -> bool:
     return isinstance(value, str) and bool(_ID.match(value))
 
 
+def _is_step_id(value: Any) -> bool:
+    """``<layer>.<area>.<name>`` with a known layer."""
+    return _is_id(value) and "." in value and value.split(".", 1)[0] in LAYER_TYPES
+
+
 def _is_text(value: Any) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 128
 
@@ -73,7 +78,7 @@ def validate(data: Any) -> Dict[str, Any]:
     steps: Dict[str, Dict[str, Any]] = {}
     for i, step in enumerate(data["steps"], 1):
         node_id = step.get("id") if isinstance(step, dict) else None
-        if not _is_id(node_id) or "." not in node_id or node_id.split(".", 1)[0] not in LAYER_TYPES:
+        if not _is_step_id(node_id):
             problems.append(f'step {i}: "id" must look like <layer>.<area>.<name>, with layer {", ".join(LAYER_TYPES)}')
             continue
         if node_id in steps:
@@ -105,10 +110,14 @@ def validate(data: Any) -> Dict[str, Any]:
         steps[node_id] = {**step, "workflows": list(dict.fromkeys(workflows)), "match_keys": match_keys}
 
     links: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    notes: List[str] = []
     for i, link in enumerate(data.get("links") or [], 1):
         source, target = (link.get("from"), link.get("to")) if isinstance(link, dict) else (None, None)
         missing = [end if isinstance(end, str) else "?" for end in (source, target) if not isinstance(end, str) or end not in steps]
-        if missing:
+        if missing == [target] and _is_step_id(target):
+            # A call or handoff to another service: its step is in that service's map, not in this one
+            notes.append(f"link {i}: {target} is not in steps; it must be a step in another service's map")
+        elif missing:
             problems.append(f"link {i}: {', '.join(missing)[:200]} is not in steps")
             continue
         if link.get("type") is not None and link["type"] not in EDGE_TYPES:
@@ -122,7 +131,7 @@ def validate(data: Any) -> Dict[str, Any]:
     if problems:
         raise MapError(problems)
     return {"app_id": data["app_id"], "service": data.get("service"), "sharing": sharing,
-            "steps": steps, "links": links}
+            "steps": steps, "links": links, "notes": notes}
 
 
 def plan(app: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -134,8 +143,9 @@ def plan(app: Dict[str, Any]) -> List[Dict[str, Any]]:
     incoming: Dict[str, List[str]] = {s: [] for s in steps}
     outgoing: Dict[str, List[str]] = {s: [] for s in steps}
     for source, target in links:
-        incoming[target].append(source)
-        outgoing[source].append(target)
+        if target in steps:  # a step of another service is only a row under the step that calls it
+            incoming[target].append(source)
+            outgoing[source].append(target)
 
     members: Dict[str, List[str]] = {}
     for node_id, step in steps.items():
@@ -185,6 +195,9 @@ def aliases(app: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
         found[mask(node_id, key)] = {"id": node_id, **({"code_ref": step["code_ref"]} if step.get("code_ref") else {})}
         for workflow in step["workflows"]:
             found[mask(workflow, key, workflow=True)] = {"id": workflow}
+    for _, target in app["links"]:
+        if target not in app["steps"]:  # another service's step
+            found[mask(target, key)] = {"id": target}
     return found
 
 
@@ -204,7 +217,7 @@ def records(app: Dict[str, Any], run_id: Optional[str] = None) -> List[Dict[str,
     identity = {k: v for k, v in identity.items() if v}
     result = []
     for i, row in enumerate(rows):
-        step, link = app["steps"][row["id"]], row["link"]
+        step, link = app["steps"].get(row["id"]) or {}, row["link"]
         attributes = step_attributes(row["id"], step.get("type"), link.get("type"), row["workflow"])
         if masked:
             attributes["anosys.node_id"] = mask(row["id"], key)

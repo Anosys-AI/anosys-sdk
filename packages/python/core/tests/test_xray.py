@@ -846,5 +846,219 @@ def test_handoff_and_pickup_keep_only_a_keyed_hash_that_matches_js(live):
     from anosys_sdk_core.xray._notes import handoff_token
     token = queued.attributes["anosys.handoff_out"]
     assert token == ran.attributes["anosys.handoff_in"] and len(token) == 16 and "104" not in token
-    assert handoff_token(104, type("S", (), {"attributes": {"anosys.app_id": "app-1"}})()) == "93a831388bafbb99"
     assert handoff_token(None) is None and handoff_token(True) is None and handoff_token("x" * 600) is None
+
+
+# ── handoff and result hashes are keyed with the app id ───────────────────────
+
+@pytest.mark.parametrize("case", CASES["handoff_tokens"], ids=lambda c: f"{c['app_id'] or 'no app id'}-{c['id']}")
+def test_handoff_tokens_match_the_shared_vectors(case):
+    from anosys_sdk_core.xray._notes import keyed_token
+    assert keyed_token(case["app_id"], case["id"]) == case["token"]
+
+
+def test_handoff_result_and_outcome_are_keyed_with_the_configured_app_id(live, monkeypatch):
+    from anosys_sdk_core.xray import _runtime
+    monkeypatch.setattr(_runtime, "_app_id", "APP123")
+    monkeypatch.setenv("ANOSYS_APP_ID", "another")
+    with xray.step("fn.a.queue"):
+        xray.handoff("job1")
+        xray.result("job1")
+    with xray.step("fn.a.worker"):
+        xray.pickup("job1")
+        xray.outcome(ok=False, reason="corrected", of="job1")
+    queued, ran = live()
+    assert queued.attributes["anosys.handoff_out"] == queued.attributes["anosys.result_ref"] == "2b8bae4e429d5daf"
+    assert ran.attributes["anosys.handoff_in"] == ran.attributes["anosys.feedback_for"] == "2b8bae4e429d5daf"
+
+
+def test_the_hash_key_falls_back_to_the_apps_own_resource_then_the_env(monkeypatch):
+    from opentelemetry.sdk.resources import Resource
+
+    from anosys_sdk_core.xray import _notes, _runtime
+    monkeypatch.setattr(_runtime, "_app_id", None)
+    monkeypatch.delenv("ANOSYS_APP_ID", raising=False)
+    span = type("S", (), {"resource": Resource.create({"anosys.app_id": "APP123"}), "attributes": {"anosys.app_id": "x"}})()
+    assert _notes.handoff_token("job1", span) == "2b8bae4e429d5daf"
+    assert _notes.handoff_token("job1") == "2db32ba5536d879d"
+    monkeypatch.setenv("ANOSYS_APP_ID", "APP123")
+    assert _notes.handoff_token("job1") == "2b8bae4e429d5daf"
+
+
+@pytest.mark.parametrize("own_provider", [False, True], ids=["default setup", "app's own provider"])
+def test_the_same_handoff_hash_with_or_without_the_apps_own_provider(run, server, own_provider):
+    _, out, err = run("""
+        from opentelemetry import trace
+        from opentelemetry.sdk.trace import TracerProvider
+        from anosys_sdk_core import xray
+        if %r:
+            trace.set_tracer_provider(TracerProvider())
+        print(xray.init(app_id="APP123", service="s"))
+        with xray.step("fn.jobs.queue"):
+            xray.handoff("job1")
+        xray.flush()
+    """ % own_provider)
+    assert out.split() == ["True"], err
+    [record] = [r for r in server.records if r["otel_name"] == "fn.jobs.queue"]
+    assert attributes(record)["anosys.handoff_out"] == "2b8bae4e429d5daf"
+
+
+# ── a request continues the caller's trace ────────────────────────────────────
+
+TRACE_ID, PARENT_ID = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
+TRACEPARENT = f"00-{TRACE_ID}-{PARENT_ID}-01"
+
+
+def _ids(span):
+    parent = span.parent
+    return (f"{span.context.trace_id:032x}", f"{parent.span_id:016x}" if parent else None,
+            bool(parent and parent.is_remote), span.kind.name)
+
+
+def test_asgi_requests_continue_a_valid_traceparent(live):
+    pytest.importorskip("starlette")
+    pytest.importorskip("httpx")
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from anosys_sdk_core.xray._http import XrayASGIMiddleware
+
+    def hello(request):
+        with xray.step("fn.hello.answer"):
+            return PlainTextResponse("hi")
+
+    app = Starlette(routes=[Route("/hello", hello)])
+    app.add_middleware(XrayASGIMiddleware)
+    client = TestClient(app)
+    for headers in ({"traceparent": TRACEPARENT, "tracestate": "vendor=v1"},
+                    {"traceparent": f"00-{TRACE_ID}-{PARENT_ID}-00"},  # not sampled by the caller: still recorded
+                    {"traceparent": "00-zz-bad"}, {"traceparent": f"00-{'0' * 32}-{PARENT_ID}-01"},
+                    {"traceparent": f"ff-{TRACE_ID}-{PARENT_ID}-01"}, {"traceparent": TRACEPARENT + "-extra"}, {}):
+        assert client.get("/hello", headers=headers).text == "hi"
+    spans = live()
+    requests = [s for s in spans if s.kind.name == "SERVER"]
+    steps = [s for s in spans if s.name == "fn.hello.answer"]
+    assert len(requests) == 7 and len(steps) == 7
+    assert _ids(requests[0]) == (TRACE_ID, PARENT_ID, True, "SERVER")
+    assert requests[0].context.trace_state.get("vendor") == "v1"
+    assert _ids(requests[1]) == (TRACE_ID, PARENT_ID, True, "SERVER")
+    assert all(s.parent is None and f"{s.context.trace_id:032x}" != TRACE_ID for s in requests[2:])
+    # the request's steps stay in the caller's trace, under the request span
+    assert steps[0].parent.span_id == requests[0].context.span_id
+    assert f"{steps[0].context.trace_id:032x}" == TRACE_ID
+
+
+def test_wsgi_and_django_requests_continue_a_valid_traceparent(live):
+    from anosys_sdk_core.xray._http import _DjangoRequest, _RequestWSGI
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Length", "2")])
+        return [b"ok"]
+
+    environ = {"REQUEST_METHOD": "GET", "HTTP_TRACEPARENT": TRACEPARENT, "HTTP_TRACESTATE": "vendor=v1"}
+    assert _RequestWSGI(app)(environ, lambda *a: None) == [b"ok"]
+    assert _RequestWSGI(app)({"REQUEST_METHOD": "GET", "HTTP_TRACEPARENT": "garbage"}, lambda *a: None) == [b"ok"]
+    request = type("R", (), {"method": "GET", "META": {"HTTP_TRACEPARENT": TRACEPARENT}})()
+    with _DjangoRequest(request) as call:
+        call.response = type("Response", (), {"status_code": 200})()
+    with _DjangoRequest(type("R", (), {"method": "GET", "META": {"HTTP_TRACEPARENT": 7}})()):
+        pass
+    wsgi, bad, django, odd = live()
+    assert _ids(wsgi) == _ids(django) == (TRACE_ID, PARENT_ID, True, "SERVER")
+    assert bad.parent is None and odd.parent is None
+
+
+def test_a_request_inside_the_apps_own_server_span_keeps_that_parent(live):
+    from opentelemetry import trace
+
+    from anosys_sdk_core.xray import _runtime
+    from anosys_sdk_core.xray._http import remote_parent
+
+    with _runtime._tracer.start_as_current_span("app's own server span"):
+        assert remote_parent(TRACEPARENT) is None
+    assert remote_parent(None) is None and remote_parent(b"\xff" * 600) is None
+    context = remote_parent(TRACEPARENT.encode(), b"vendor=v1")
+    found = trace.get_current_span(context).get_span_context()
+    assert (f"{found.trace_id:032x}", f"{found.span_id:016x}", found.is_remote) == (TRACE_ID, PARENT_ID, True)
+
+
+def test_a_starlette_app_continues_the_callers_trace(run, server):
+    pytest.importorskip("starlette")
+    pytest.importorskip("httpx")
+    _, out, err = run("""
+        from starlette.applications import Starlette
+        from starlette.responses import PlainTextResponse
+        from starlette.routing import Route
+        from starlette.testclient import TestClient
+        from anosys_sdk_core import xray
+
+        app = Starlette(routes=[Route("/hello", lambda request: PlainTextResponse("hi"))])
+        print(xray.init(app, app_id="a", service="s"))
+        print(TestClient(app).get("/hello", headers={"traceparent": "%s"}).text)
+        xray.flush()
+    """ % TRACEPARENT, ANOSYS_PROPAGATE="true")
+    assert out.split() == ["True", "hi"], err
+    [request] = [r for r in server.records if r["otel_kind"] == "SERVER"]
+    assert (request["otel_trace_id"], request["otel_parent_span_id"]) == (f"0x{TRACE_ID}", f"0x{PARENT_ID}")
+
+
+# ── maps of several services ──────────────────────────────────────────────────
+
+def test_a_map_can_link_to_another_services_step():
+    case = CASES["cross_service_map"]
+    app = _app_map.validate(case["file"])
+    assert app["notes"] == case["notes"]
+    rows = _app_map.records(app, "run-1")
+    spans = [r["otel_span_id"] for r in rows]
+    assert len(rows) == len(case["rows"])
+    for row, want in zip(rows, case["rows"]):
+        assert want["attributes"].items() <= attributes(row).items()
+        assert (spans.index(row["otel_parent_span_id"]) if row.get("otel_parent_span_id") else None) == want["parent"]
+    masked = _app_map.validate({**case["file"], "sharing": "masked"})
+    assert {"api.billing.post_charge", "fn.mailer.send_receipt"} <= {v["id"] for v in _app_map.aliases(masked).values()}
+    assert "billing" not in json.dumps(_app_map.records(masked))
+
+
+def test_the_map_command_notes_links_to_other_services(run, server, tmp_path):
+    (tmp_path / "anosys-map.json").write_text(json.dumps(CASES["cross_service_map"]["file"]))
+    code, out, _ = run(None, "map", "--dry-run")
+    assert code == 0 and server.methods == []
+    assert [line for line in out.splitlines() if line.startswith("NOTE")] == [f"NOTE  {n}" for n in CASES["cross_service_map"]["notes"]]
+
+
+# ── resource keys, type names ─────────────────────────────────────────────────
+
+def test_where_the_service_runs_is_kept_but_not_its_addresses():
+    from types import SimpleNamespace
+
+    from opentelemetry.trace import SpanKind, StatusCode
+
+    from anosys_sdk_core.xray._export import TRACER_NAME, XrayExporter
+    resource = {"service.name": "s", "cloud.provider": "gcp", "cloud.region": "europe-west1", "k8s.pod.name": "web-1",
+                "k8s.namespace.name": "shop", "faas.name": "fn", "host.name": "web-1", "host.id": "i-1", "host.arch": "arm64",
+                "host.type": "n2", "host.ip": "10.0.0.1", "host.mac": "aa:bb", "process.command_line": "secret", "os.type": "linux"}
+    span = SimpleNamespace(
+        instrumentation_scope=SimpleNamespace(name=TRACER_NAME), attributes={}, name="fn.a.b", kind=SpanKind.INTERNAL,
+        context=SimpleNamespace(trace_id=1, span_id=2), parent=None, start_time=1, end_time=2,
+        status=SimpleNamespace(status_code=StatusCode.OK), resource=SimpleNamespace(attributes=resource))
+    exporter = XrayExporter({"anosys.app_id": "a"})
+    record = exporter._record(span, "full")
+    kept = json.loads(record["otel_resource"])
+    for key in ("cloud.provider", "cloud.region", "k8s.pod.name", "k8s.namespace.name", "faas.name", "host.name",
+                "host.id", "host.arch", "host.type", "service.name"):
+        assert kept[key] == resource[key], key
+    assert not {"host.ip", "host.mac", "process.command_line", "os.type"} & set(kept)
+
+
+def test_caught_keeps_a_type_name_given_as_text(live):
+    with xray.step("fn.a.embed"):
+        xray.caught("EmbedTimeout")
+    with xray.step("fn.a.other"):
+        xray.caught("Embed timed out after 30s")
+        xray.caught("X" * 101)
+    named, other = live()
+    assert named.attributes["anosys.swallowed_type"] == "EmbedTimeout"
+    assert other.attributes["anosys.swallowed_count"] == 2 and "anosys.swallowed_type" not in other.attributes
+    assert _names.clean_type("EmbedTimeout") == "EmbedTimeout" and _names.clean_type("") is None

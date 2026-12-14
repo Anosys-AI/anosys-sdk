@@ -25,6 +25,8 @@ class MapError extends Error {
 }
 
 const isId = (v) => typeof v === 'string' && ID.test(v);
+/** `<layer>.<area>.<name>` with a known layer. */
+const isStepId = (v) => isId(v) && v.includes('.') && Object.hasOwn(LAYER_TYPES, v.split('.', 1)[0]);
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const given = (v) => v !== null && v !== undefined;
 
@@ -57,7 +59,7 @@ function validate(data) {
   const steps = new Map();
   data.steps.forEach((step, i) => {
     const id = isObject(step) ? step.id : null;
-    if (!isId(id) || !id.includes('.') || !Object.hasOwn(LAYER_TYPES, id.split('.', 1)[0])) {
+    if (!isStepId(id)) {
       problems.push(`step ${i + 1}: "id" must look like <layer>.<area>.<name>, with layer ${Object.keys(LAYER_TYPES).join(', ')}`);
       return;
     }
@@ -92,10 +94,14 @@ function validate(data) {
   });
 
   const links = new Map();
+  const notes = [];
   (data.links || []).forEach((link, i) => {
     const { from, to } = isObject(link) ? link : {};
     const missing = [from, to].filter((end) => !steps.has(end)).map((end) => (typeof end === 'string' ? end : '?'));
-    if (missing.length) {
+    if (missing.length === 1 && missing[0] === to && isStepId(to)) {
+      // A call or handoff to another service: its step is in that service's map, not in this one
+      notes.push(`link ${i + 1}: ${to} is not in steps; it must be a step in another service's map`);
+    } else if (missing.length) {
       problems.push(`link ${i + 1}: ${missing.join(', ').slice(0, 200)} is not in steps`);
       return;
     }
@@ -106,7 +112,7 @@ function validate(data) {
     if (from !== to && !links.has(key)) links.set(key, link);
   });
   if (problems.length) throw new MapError(problems);
-  return { appId: data.app_id, service: data.service, sharing, steps, links };
+  return { appId: data.app_id, service: data.service, sharing, steps, links, notes };
 }
 
 /**
@@ -118,6 +124,7 @@ function plan({ steps, links }) {
   const incoming = new Map(ids.map((id) => [id, []]));
   const outgoing = new Map(ids.map((id) => [id, []]));
   for (const { from, to } of links.values()) {
+    if (!steps.has(to)) continue; // a step of another service is only a row under the step that calls it
     incoming.get(to).push(from);
     outgoing.get(from).push(to);
   }
@@ -157,13 +164,14 @@ function plan({ steps, links }) {
 }
 
 /** Masked sharing: alias -> the real id (and code reference), for the local lookup file. */
-function aliases({ appId, steps }) {
+function aliases({ appId, steps, links = new Map() }) {
   const key = maskKeyFor(appId) || '';
   const found = {};
   for (const [id, step] of steps) {
     found[mask(id, key)] = { id, ...(step.code_ref ? { code_ref: step.code_ref } : {}) };
     for (const workflow of step.workflows) found[mask(workflow, key, true)] = { id: workflow };
   }
+  for (const { to } of links.values()) if (!steps.has(to)) found[mask(to, key)] = { id: to }; // another service's step
   return Object.fromEntries(Object.entries(found).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
@@ -185,7 +193,7 @@ function records(app, runId = randomUUID()) {
     'anosys.discovery_run_id': runId,
   }).filter(([, v]) => v));
   return rows.map((row, i) => {
-    const step = app.steps.get(row.id);
+    const step = app.steps.get(row.id) ?? {};
     const attributes = stepAttributes(row.id, { type: step.type, edge: row.link.type, workflow: row.workflow });
     if (masked) {
       attributes['anosys.node_id'] = mask(row.id, key);

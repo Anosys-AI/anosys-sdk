@@ -2,7 +2,7 @@
 
 import inspect
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from anosys_sdk_core.session import AnosysSessionMiddleware, session_from_headers, session_scope
 from anosys_sdk_core.xray import _runtime
@@ -13,10 +13,68 @@ _ROUTE = "anosys.route"  # WSGI environ keys, set while Flask handles the reques
 _ERROR = "anosys.error"
 
 
-def _open(method: Any) -> Optional[_runtime.Scope]:
+_HEADER_MAX = 512  # characters of traceparent and tracestate read; longer values are not valid ones
+
+
+def remote_parent(traceparent: Any, tracestate: Any = None) -> Any:
+    """
+    The context to start a request span in when the request continues a caller's trace: a valid
+    W3C ``traceparent`` (and its ``tracestate``) makes the request span a child of the caller's span,
+    in the same trace. None otherwise, and when a span is open already (the app's own server
+    instrumentation has continued the trace). Never raises: a malformed header is ignored.
+
+    Incoming trace context is always continued, as any server does; ANOSYS_PROPAGATE only governs
+    the headers added to the app's outgoing calls. A caller that did not sample its trace still gets
+    this request recorded: xRay records every request, and keeps the caller's trace and span ids.
+    The session in ``baggage`` is read by the session middleware, as before.
+    """
+    try:
+        if isinstance(traceparent, bytes):
+            traceparent = traceparent.decode("latin-1")
+        if isinstance(tracestate, bytes):
+            tracestate = tracestate.decode("latin-1")
+        if not isinstance(traceparent, str) or not traceparent or len(traceparent) > _HEADER_MAX:
+            return None
+        from opentelemetry import context, trace
+        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+        current = context.get_current()
+        if trace.get_current_span(current).get_span_context().is_valid:
+            return None
+        carrier = {"traceparent": traceparent}
+        if isinstance(tracestate, str) and tracestate and len(tracestate) <= _HEADER_MAX:
+            carrier["tracestate"] = tracestate
+        found = trace.get_current_span(TraceContextTextMapPropagator().extract(carrier)).get_span_context()
+        if not found.is_valid:
+            return None
+        remote = trace.SpanContext(found.trace_id, found.span_id, is_remote=True,
+                                   trace_flags=trace.TraceFlags(found.trace_flags | trace.TraceFlags.SAMPLED),
+                                   trace_state=found.trace_state)
+        return trace.set_span_in_context(trace.NonRecordingSpan(remote), current)
+    except Exception:
+        return None
+
+
+def _open(method: Any, traceparent: Any = None, tracestate: Any = None) -> Optional[_runtime.Scope]:
     attributes = step_attributes("api.request", "endpoint")
     attributes["http.request.method"] = str(method)[:16]
-    return _runtime.open_scope("api.request", attributes, server=True)
+    parent = remote_parent(traceparent, tracestate) if traceparent else None
+    return _runtime.open_scope("api.request", attributes, server=True, parent=parent)
+
+
+def _asgi_headers(scope: Dict[str, Any]) -> Tuple[Any, Any]:
+    """traceparent (only when there is exactly one) and tracestate (all of them, joined) of an ASGI request."""
+    try:
+        parents, states = [], []
+        for name, value in scope.get("headers") or ():
+            name = bytes(name).lower()
+            if name == b"traceparent":
+                parents.append(value)
+            elif name == b"tracestate":
+                states.append(bytes(value).decode("latin-1"))
+        return (parents[0] if len(parents) == 1 else None), (",".join(states) or None)
+    except Exception:
+        return None, None
 
 
 def _close(scope: _runtime.Scope, method: Any, route: Optional[str], status: Optional[int],
@@ -67,7 +125,7 @@ class _RequestASGI:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        request = _open(scope.get("method")) if scope.get("type") == "http" else None
+        request = _open(scope.get("method"), *_asgi_headers(scope)) if scope.get("type") == "http" else None
         if request is None:
             await self.app(scope, receive, send)
             return
@@ -147,7 +205,7 @@ class _RequestWSGI:
 
     def __call__(self, environ: Any, start_response: Any) -> Any:
         method = environ.get("REQUEST_METHOD")
-        request = _open(method)
+        request = _open(method, environ.get("HTTP_TRACEPARENT"), environ.get("HTTP_TRACESTATE"))
         if request is None:
             return self.app(environ, start_response)
         status: Optional[int] = None
@@ -219,7 +277,12 @@ class _DjangoRequest:
 
     def __enter__(self) -> "_DjangoRequest":
         self._session.__enter__()
-        self._span = _open(getattr(self._request, "method", None))
+        try:
+            meta = self._request.META
+            headers = meta.get("HTTP_TRACEPARENT"), meta.get("HTTP_TRACESTATE")
+        except Exception:
+            headers = None, None
+        self._span = _open(getattr(self._request, "method", None), *headers)
         if self._span is not None:
             self._span.enter()
         return self

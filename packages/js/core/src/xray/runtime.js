@@ -20,7 +20,8 @@ const VERSION_VARS = ['ANOSYS_SERVICE_VERSION', 'GIT_SHA', 'GIT_COMMIT', 'SOURCE
 const INSTALL = 'npm install @opentelemetry/api@1.9 @opentelemetry/sdk-trace-node@2';
 const INSTALL_CLIENTS = 'npm install @opentelemetry/instrumentation-http@0.223 @opentelemetry/instrumentation-undici@0.33';
 
-const state = { tracer: null, processor: null, maskKey: null, open: new Set() }; // open: steps not ended yet
+// open: steps not ended yet; appId: the app id given to init (or ANOSYS_APP_ID), the key of handoff and result hashes
+const state = { tracer: null, processor: null, maskKey: null, appId: null, open: new Set() };
 const told = new Set();
 
 const env = (name) => String(process.env[name] || '').trim();
@@ -86,6 +87,7 @@ function setUp(resource, propagate) {
   const node = optional('@opentelemetry/sdk-trace-node');
   if (!api || !(base || node)) { tell(`xRay is off: run ${INSTALL}`); return false; }
   if (!resource['anosys.app_id']) tell('xRay: no appId given; spans are not tied to an app');
+  state.appId = resource['anosys.app_id'] || null;
   const { XrayExporter, XrayProcessor, TRACER_NAME, enableInstrumentations } = require('./export.js');
   const exporter = new XrayExporter(resource);
   const processor = new XrayProcessor(exporter, resource, (base || node).BatchSpanProcessor);
@@ -141,8 +143,47 @@ async function flush(ms = 5000) {
   try { return await Promise.race([state.processor.forceFlush().then(() => true, () => false), late]); } finally { clearTimeout(timer); }
 }
 
-/** A new span and the context to run its code in, or null when xRay is off or anything goes wrong. */
-function openScope(name, attributes, server = false) {
+const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(-.*)?$/;
+const HEADER_MAX = 512; // characters of traceparent and tracestate read; longer values are not valid ones
+
+/**
+ * The context to start a request span in when the request continues a caller's trace: a valid W3C
+ * `traceparent` (and its `tracestate`) makes the request span a child of the caller's span, in the
+ * same trace. null otherwise, and when a span is open already (the app's own server instrumentation
+ * has continued the trace). Never throws: a malformed header is ignored.
+ *
+ * Incoming trace context is always continued, as any server does; ANOSYS_PROPAGATE only governs the
+ * headers added to the app's outgoing calls. A caller that did not sample its trace still gets this
+ * request recorded: xRay records every request, and keeps the caller's trace and span ids. The
+ * session in `baggage` is read by the session middleware, as before.
+ */
+function remoteParent(traceparent, tracestate) {
+  try {
+    const header = Array.isArray(traceparent) ? (traceparent.length === 1 ? traceparent[0] : null) : traceparent;
+    if (typeof header !== 'string' || !header || header.length > HEADER_MAX) return null;
+    const api = otelApi();
+    const active = api.context.active();
+    const open = api.trace.getSpanContext(active);
+    if (open && api.trace.isSpanContextValid(open)) return null;
+    const m = TRACEPARENT.exec(header.trim());
+    if (!m) return null;
+    const [, version, traceId, spanId, flags, rest] = m;
+    if (version === 'ff' || (version === '00' && rest !== undefined)) return null;
+    const remote = { traceId, spanId, isRemote: true, traceFlags: parseInt(flags, 16) | 1 }; // 1: sampled
+    if (!api.trace.isSpanContextValid(remote)) return null; // ids of all zeros
+    const vendors = Array.isArray(tracestate) ? tracestate.join(',') : tracestate;
+    if (typeof vendors === 'string' && vendors && vendors.length <= HEADER_MAX && typeof api.createTraceState === 'function') {
+      try { remote.traceState = api.createTraceState(vendors); } catch { /* the trace without its state */ }
+    }
+    return api.trace.setSpanContext(active, remote);
+  } catch { return null; }
+}
+
+/**
+ * A new span and the context to run its code in, or null when xRay is off or anything goes wrong.
+ * `parent`: the context to start it in (the caller's trace, for a request), else the active one.
+ */
+function openScope(name, attributes, server = false, parent = null) {
   if (!state.tracer || appSwitch()) return null;
   try {
     const api = otelApi();
@@ -152,8 +193,9 @@ function openScope(name, attributes, server = false) {
       attributes = { ...attributes, 'anosys.node_id': name };
       if (attributes['anosys.workflow_id']) attributes['anosys.workflow_id'] = shown(attributes['anosys.workflow_id'], true);
     }
-    const span = state.tracer.startSpan(name, { attributes, kind: server ? 1 : 0 });
-    const scope = { span, run: api.context.with.bind(api.context, api.trace.setSpan(api.context.active(), span)) };
+    const base = parent || api.context.active();
+    const span = state.tracer.startSpan(name, { attributes, kind: server ? 1 : 0 }, base);
+    const scope = { span, run: api.context.with.bind(api.context, api.trace.setSpan(base, span)) };
     state.open.add(scope);
     return scope;
   } catch { return null; }
@@ -182,4 +224,4 @@ function endScope(scope, { error = null, failed = false, attributes = {} } = {})
   } catch { /* telemetry only */ }
 }
 
-module.exports = { INSTALL, INSTALL_CLIENTS, endScope, faultTest, flush, maskKeyFor, openScope, resourceOf, serviceVersion, shown, start, state, switchedOff, tell };
+module.exports = { INSTALL, INSTALL_CLIENTS, endScope, faultTest, flush, maskKeyFor, openScope, remoteParent, resourceOf, serviceVersion, shown, start, state, switchedOff, tell };

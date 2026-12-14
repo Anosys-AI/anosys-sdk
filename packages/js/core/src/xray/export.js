@@ -53,7 +53,8 @@ const NAMING_ATTRIBUTES = new Set([
   'http.route', 'db.name', 'db.namespace', 'db.sql.table', 'db.collection.name', 'db.mongodb.collection',
   'messaging.destination.name', 'rpc.service', 'rpc.method',
 ]);
-const SAFE_RESOURCE = /^(service\.|telemetry\.sdk\.|deployment\.environment)/;
+// The resource keys that are sent: what the service is and where it runs, never addresses (not host.ip or host.mac)
+const SAFE_RESOURCE = /^(service\.|telemetry\.sdk\.|deployment\.environment|cloud\.|k8s\.|faas\.)|^host\.(name|id|arch|type)$/;
 
 // Spans of AI libraries: the provider loggers send them
 const AI_SCOPE = /openai|anthropic|claude|traceai|openinference|gen_?ai|langchain|llama/i;
@@ -356,6 +357,8 @@ function loadInstrumentations(headers = true) {
       const Instrumentation = exported && Object.entries(exported).find(([key, value]) => (
         /Instrumentation$/.test(key) && typeof value === 'function'))?.[1];
       if (!Instrumentation) continue;
+      // incoming requests stay off: xray.middleware() makes the one request span, and continues the
+      // caller's trace from its traceparent; a second server span here would count every request twice
       found.push([name, new Instrumentation(name === 'http' ? { disableIncomingRequestInstrumentation: true } : {})]);
     } catch (e) { // made for another OpenTelemetry release
       log.debug(`Left ${name} off (${e?.name})`);

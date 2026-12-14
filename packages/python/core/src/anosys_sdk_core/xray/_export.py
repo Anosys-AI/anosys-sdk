@@ -49,7 +49,13 @@ NAMING_ATTRIBUTES = frozenset({
     "http.route", "db.name", "db.namespace", "db.sql.table", "db.collection.name", "db.mongodb.collection",
     "messaging.destination.name", "rpc.service", "rpc.method",
 })
-SAFE_RESOURCE = ("service.", "telemetry.sdk.", "deployment.environment")
+# The resource keys that are sent: what the service is and where it runs, never addresses
+SAFE_RESOURCE = ("service.", "telemetry.sdk.", "deployment.environment", "cloud.", "k8s.", "faas.")
+SAFE_HOST = frozenset({"host.name", "host.id", "host.arch", "host.type"})  # not host.ip or host.mac
+
+
+def is_safe_resource(key: str) -> bool:
+    return key.startswith(SAFE_RESOURCE) or key in SAFE_HOST
 
 _instance: Tuple[int, str] = (0, "")
 
@@ -181,7 +187,7 @@ class XrayExporter(SpanExporter):
             name = span.name or ""
         else:
             return None
-        resource = {k: v for k, v in dict(span.resource.attributes).items() if k.startswith(SAFE_RESOURCE)}
+        resource = {k: v for k, v in dict(span.resource.attributes).items() if is_safe_resource(k)}
         resource.update(self._resource)
         # ours even when the provider has one: a provider made before a fork gives every worker the same id
         resource["service.instance.id"] = instance_id()

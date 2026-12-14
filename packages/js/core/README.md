@@ -98,6 +98,9 @@ long the step should take) and `"complexity"`. Steps that run side by side share
 (an id, on the step or on the link into it), and a ui step's `"match_keys"` (`id`, `section`,
 `routes`, `pages`) tie web clicks and page views to it; neither is sent in masked sharing.
 
+Each service can keep its own map: a link may point to a step of another service's map (a call or a
+handoff to it), and `map` notes it instead of failing.
+
 Set `ANOSYS_FAULT_TEST=1` for runs that force failures on purpose: they show which error
 paths work and stay out of error rates and latency.
 
@@ -113,8 +116,8 @@ Good to know:
 
 - `init` never raises. With no `ANOSYS_API_KEY`, or with `ANOSYS_ENABLED=false`, nothing is traced and your app runs as before.
 - Set `ANOSYS_DRY_RUN=true` in test suites: everything starts as usual, with or without a key, and nothing is sent.
-- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not; `caught`, `measure` and `loop` add counts and error class names only, and a failed step keeps its error's class and short code (`error.code`), never the message; `handoff`, `pickup`, `result` and `outcome(of)` keep a keyed hash of the id. A decision's outcome and an outcome's reason must be a short label such as `approved`; a decision's other values are sent as `other`, and an outcome's are left out.
+- Only ids, types, statuses and timings are recorded. Arguments, return values, error messages, bodies, headers and query strings are not; `caught`, `measure` and `loop` add counts and error class names (or a type name given as text) only, and a failed step keeps its error's class and short code (`error.code`), never the message; `handoff`, `pickup`, `result` and `outcome(of)` keep a keyed hash of the id. A decision's outcome and an outcome's reason must be a short label such as `approved`; a decision's other values are sent as `other`, and an outcome's are left out.
 - AI calls are recorded by the integration for your AI library, at its own collection level. The HTTP request behind one is shown only when it failed, such as a rate limit.
-- Outgoing calls get no extra headers. If your own services call each other and should share a trace, pass `propagate: true` to `init` or set `ANOSYS_PROPAGATE=true`. If your app already propagates with OpenTelemetry, that stays as it is, and HTTP calls are traced only where your own setup does it.
+- Outgoing calls get no extra headers. If your own services call each other and should share a trace, pass `propagate: true` to `init` or set `ANOSYS_PROPAGATE=true`. A request that arrives with a W3C `traceparent` header always continues the caller's trace. If your app already propagates with OpenTelemetry, that stays as it is, and HTTP calls are traced only where your own setup does it.
 - Requests are named after their route: `GET /orders/{id}` is `api.orders.get_id`, and `GET /api/v1/orders/{id}` is `api.api_v1_orders.get_id`.
 - With masked sharing, step and route names are replaced by codes before anything is sent. Set `ANOSYS_MASK_KEY` to a secret of your own, the same for the app and the `map` command; without it the app id is the key.

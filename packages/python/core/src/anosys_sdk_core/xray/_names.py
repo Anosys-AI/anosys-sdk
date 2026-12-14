@@ -72,9 +72,15 @@ _TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}\Z")
 
 
 def clean_type(error: Any) -> Optional[str]:
-    """The class name of an error (or of an error class), or None; never its message."""
-    kind = error if isinstance(error, type) else type(error) if isinstance(error, BaseException) else None
-    name = getattr(kind, "__name__", None)
+    """
+    The class name of an error (or of an error class), or a type name given as text such as
+    ``"EmbedTimeout"``, or None; never a message (text that is not a plain name is left out).
+    """
+    if isinstance(error, str):
+        name: Any = error
+    else:
+        kind = error if isinstance(error, type) else type(error) if isinstance(error, BaseException) else None
+        name = getattr(kind, "__name__", None)
     return name if isinstance(name, str) and _TYPE.match(name) else None
 
 

@@ -62,6 +62,27 @@ const scenarios = {
     return answers;
   },
 
+  async traced({ xray }) { // a request from a caller that passes its trace on, and one that does not
+    const express = load('express');
+    const app = express();
+    app.use(xray.middleware());
+    app.get('/hello', (req, res) => res.end('ok'));
+    const listening = await new Promise((done) => { const s = app.listen(0, () => done(s)); });
+    // a plain socket: no client instrumentation of this process adds headers of its own
+    const get = (extra) => new Promise((done) => {
+      let text = '';
+      require('node:net').connect(listening.address().port, '127.0.0.1', function send() {
+        this.end(`GET /hello HTTP/1.1\r\nHost: x\r\n${extra}Connection: close\r\n\r\n`);
+      }).on('data', (d) => { text += d; }).on('close', () => done(text.split('\r\n\r\n').pop()));
+    });
+    const answers = [await get('traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n'), await get('')];
+    listening.close();
+    listening.closeAllConnections();
+    return answers;
+  },
+
+  async handoff({ xray }) { xray.step('fn.jobs.queue', () => xray.handoff('job1'))(); return null; },
+
   async outside({ xray, base }) { // client calls with no request or step around them, uploads included
     await fetch(`${base}/poll`);
     xray.decision('fn.a.b', 'yes');
