@@ -114,9 +114,19 @@ def validate(data: Any) -> Dict[str, Any]:
     for i, link in enumerate(data.get("links") or [], 1):
         source, target = (link.get("from"), link.get("to")) if isinstance(link, dict) else (None, None)
         missing = [end if isinstance(end, str) else "?" for end in (source, target) if not isinstance(end, str) or end not in steps]
-        if missing == [target] and _is_step_id(target):
+        other = link.get("service") if isinstance(link, dict) else None
+        if other is not None and (not _is_text(other) or other == data.get("service")):
+            problems.append(f'link {i}: "service" must name another service')
+            continue
+        if other is not None and missing == [target] and _is_step_id(target):
             # A call or handoff to another service: its step is in that service's map, not in this one
-            notes.append(f"link {i}: {target} is not in steps; it must be a step in another service's map")
+            notes.append(f"link {i}: {target} is a step of the {other} service")
+        elif other is not None and not missing:
+            problems.append(f'link {i}: {target} is in steps; "service" is only for a step of another service')
+            continue
+        elif missing == [target] and _is_step_id(target):
+            problems.append(f'link {i}: {target} is not in steps (for a step of another service, add "service")')
+            continue
         elif missing:
             problems.append(f"link {i}: {', '.join(missing)[:200]} is not in steps")
             continue

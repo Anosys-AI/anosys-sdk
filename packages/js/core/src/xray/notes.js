@@ -41,7 +41,8 @@ function cleanType(error) {
  * The step caught an error and carried on (a fallback, a default value, an empty answer). Call it in
  * the `catch` block. The step still ends as OK, but is counted as having hidden an error. Only the
  * error's class name is kept, never its message. A type name given as text,
- * `xray.caught('EmbedTimeout')`, is kept the same way when it is a plain name.
+ * `xray.caught('EmbedTimeout')`, is kept the same way when it is a plain name: pass only a type
+ * name, never a value such as a user or order id, which would be kept as the type.
  */
 function caught(error) {
   try {
@@ -89,12 +90,15 @@ function* loop(items) {
 }
 
 /**
- * The key of handoff and result hashes: the app id given to `xray.init` (or ANOSYS_APP_ID), else the
- * app id on the app's own OpenTelemetry resource. The same whichever tracer provider is in use, so
- * both ends of a handoff, and both languages, make the same hash.
+ * The key of handoff and result hashes: ANOSYS_MASK_KEY when set (a secret, so the hash of a short
+ * or guessable id can't be reversed by whoever sees the app id), else the app id given to
+ * `xray.init` (or ANOSYS_APP_ID), else the app id on the app's own OpenTelemetry resource. The same
+ * whichever tracer provider is in use, so both ends of a handoff, and both languages, make the same
+ * hash; services that hand work to each other need the same ANOSYS_MASK_KEY.
  */
 function hashKey(span) {
-  return String(state.appId || span?.resource?.attributes?.['anosys.app_id'] || process.env.ANOSYS_APP_ID || '');
+  const secret = String(process.env.ANOSYS_MASK_KEY || '').trim();
+  return String(secret || state.appId || span?.resource?.attributes?.['anosys.app_id'] || process.env.ANOSYS_APP_ID || '');
 }
 
 /** HMAC-SHA256 of the id, keyed with `key`, as its first 16 hex digits; null for an id that can't be one. */

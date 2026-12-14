@@ -37,7 +37,8 @@ def caught(error: Any = None) -> None:
 
     Call it in the ``except`` block. The step still ends as OK, but is counted as having hidden an
     error. Only the error's class name is kept, never its message. A type name given as text,
-    ``xray.caught("EmbedTimeout")``, is kept the same way when it is a plain name.
+    ``xray.caught("EmbedTimeout")``, is kept the same way when it is a plain name: pass only a type
+    name, never a value such as a user or order id, which would be kept as the type.
     """
     try:
         span = _current()
@@ -97,13 +98,16 @@ def loop(items: Iterable[Any]) -> Iterator[Any]:
 
 def hash_key(span: Any = None) -> str:
     """
-    The key of handoff and result hashes: the app id given to ``xray.init`` (or ANOSYS_APP_ID), else
-    the app id on the app's own OpenTelemetry resource. The same whichever tracer provider is in use,
-    so both ends of a handoff, and both languages, make the same hash.
+    The key of handoff and result hashes: ``ANOSYS_MASK_KEY`` when set (a secret, so the hash of a
+    short or guessable id can't be reversed by whoever sees the app id), else the app id given to
+    ``xray.init`` (or ANOSYS_APP_ID), else the app id on the app's own OpenTelemetry resource. The
+    same whichever tracer provider is in use, so both ends of a handoff, and both languages, make
+    the same hash; services that hand work to each other need the same ``ANOSYS_MASK_KEY``.
     """
     import os
 
-    found = _runtime._app_id or (getattr(getattr(span, "resource", None), "attributes", None) or {}).get("anosys.app_id")
+    secret = os.environ.get("ANOSYS_MASK_KEY", "").strip()
+    found = secret or _runtime._app_id or (getattr(getattr(span, "resource", None), "attributes", None) or {}).get("anosys.app_id")
     return str(found or os.environ.get("ANOSYS_APP_ID") or "")
 
 

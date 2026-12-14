@@ -933,7 +933,7 @@ def test_asgi_requests_continue_a_valid_traceparent(live):
     app.add_middleware(XrayASGIMiddleware)
     client = TestClient(app)
     for headers in ({"traceparent": TRACEPARENT, "tracestate": "vendor=v1"},
-                    {"traceparent": f"00-{TRACE_ID}-{PARENT_ID}-00"},  # not sampled by the caller: still recorded
+                    {"traceparent": f"00-{TRACE_ID}-{PARENT_ID}-00"},  # not sampled by the caller: a trace of its own
                     {"traceparent": "00-zz-bad"}, {"traceparent": f"00-{'0' * 32}-{PARENT_ID}-01"},
                     {"traceparent": f"ff-{TRACE_ID}-{PARENT_ID}-01"}, {"traceparent": TRACEPARENT + "-extra"}, {}):
         assert client.get("/hello", headers=headers).text == "hi"
@@ -943,7 +943,13 @@ def test_asgi_requests_continue_a_valid_traceparent(live):
     assert len(requests) == 7 and len(steps) == 7
     assert _ids(requests[0]) == (TRACE_ID, PARENT_ID, True, "SERVER")
     assert requests[0].context.trace_state.get("vendor") == "v1"
-    assert _ids(requests[1]) == (TRACE_ID, PARENT_ID, True, "SERVER")
+    # a caller that did not sample its trace keeps it unsampled: the request is still recorded, in a
+    # trace of its own that links to the caller's span, so nothing downstream is told to sample it
+    unsampled = requests[1]
+    assert unsampled.parent is None and f"{unsampled.context.trace_id:032x}" != TRACE_ID
+    assert [(f"{link.context.trace_id:032x}", f"{link.context.span_id:016x}", link.context.trace_flags.sampled) for link in unsampled.links] == [
+        (TRACE_ID, PARENT_ID, False)]
+    assert all(not s.links for s in [requests[0], *requests[2:]])
     assert all(s.parent is None and f"{s.context.trace_id:032x}" != TRACE_ID for s in requests[2:])
     # the request's steps stay in the caller's trace, under the request span
     assert steps[0].parent.span_id == requests[0].context.span_id
@@ -979,6 +985,10 @@ def test_a_request_inside_the_apps_own_server_span_keeps_that_parent(live):
     with _runtime._tracer.start_as_current_span("app's own server span"):
         assert remote_parent(TRACEPARENT) is None
     assert remote_parent(None) is None and remote_parent(b"\xff" * 600) is None
+    from anosys_sdk_core.xray._http import remote_link
+    assert remote_parent(f"00-{TRACE_ID}-{PARENT_ID}-00") is None and remote_link(TRACEPARENT) is None
+    assert remote_link("00-zz-bad") is None
+    assert f"{remote_link(f'00-{TRACE_ID}-{PARENT_ID}-00').trace_id:032x}" == TRACE_ID
     context = remote_parent(TRACEPARENT.encode(), b"vendor=v1")
     found = trace.get_current_span(context).get_span_context()
     assert (f"{found.trace_id:032x}", f"{found.span_id:016x}", found.is_remote) == (TRACE_ID, PARENT_ID, True)
@@ -1050,6 +1060,36 @@ def test_where_the_service_runs_is_kept_but_not_its_addresses():
                 "host.id", "host.arch", "host.type", "service.name"):
         assert kept[key] == resource[key], key
     assert not {"host.ip", "host.mac", "process.command_line", "os.type"} & set(kept)
+
+
+def test_masked_sharing_keeps_only_coarse_facts_of_where_the_service_runs():
+    from types import SimpleNamespace
+
+    from opentelemetry.trace import SpanKind, StatusCode
+
+    from anosys_sdk_core.xray._export import TRACER_NAME, XrayExporter
+    resource = {"service.name": "s", "cloud.provider": "aws", "cloud.platform": "aws_eks", "cloud.region": "eu-west-1",
+                "cloud.account.id": "123456789012", "cloud.resource_id": "arn:aws:lambda:eu-west-1:123456789012:function:shop",
+                "k8s.pod.name": "web-1", "k8s.namespace.name": "shop", "k8s.cluster.name": "prod", "faas.name": "shop",
+                "host.name": "web-1", "host.id": "i-1", "host.arch": "arm64", "host.type": "m7g"}
+    span = SimpleNamespace(
+        instrumentation_scope=SimpleNamespace(name=TRACER_NAME), attributes={}, name="fn.a.b", kind=SpanKind.INTERNAL,
+        context=SimpleNamespace(trace_id=1, span_id=2), parent=None, start_time=1, end_time=2,
+        status=SimpleNamespace(status_code=StatusCode.OK), resource=SimpleNamespace(attributes=resource))
+    kept = json.loads(XrayExporter({"anosys.app_id": "a", "anosys.sharing_mode": "masked"})._record(span, "full")["otel_resource"])
+    infra = sorted(k for k in kept if k.split(".", 1)[0] in ("cloud", "k8s", "faas", "host"))
+    assert infra == ["cloud.platform", "cloud.provider", "cloud.region", "host.arch", "host.type"]
+    assert kept["service.name"] == "s"
+
+
+def test_the_hash_key_is_the_mask_key_when_it_is_set(monkeypatch):
+    from opentelemetry.sdk.resources import Resource
+
+    from anosys_sdk_core.xray import _notes, _runtime
+    monkeypatch.setattr(_runtime, "_app_id", "APP123")
+    monkeypatch.setenv("ANOSYS_MASK_KEY", " a-secret ")
+    span = type("S", (), {"resource": Resource.create({"anosys.app_id": "APP123"})})()
+    assert _notes.handoff_token("job1", span) == _notes.keyed_token("a-secret", "job1") != _notes.keyed_token("APP123", "job1")
 
 
 def test_caught_keeps_a_type_name_given_as_text(live):

@@ -52,10 +52,16 @@ NAMING_ATTRIBUTES = frozenset({
 # The resource keys that are sent: what the service is and where it runs, never addresses
 SAFE_RESOURCE = ("service.", "telemetry.sdk.", "deployment.environment", "cloud.", "k8s.", "faas.")
 SAFE_HOST = frozenset({"host.name", "host.id", "host.arch", "host.type"})  # not host.ip or host.mac
+# In masked sharing, where the service runs is kept only as coarse facts: no host, pod, namespace,
+# account, resource or function names
+INFRASTRUCTURE = ("cloud.", "k8s.", "faas.", "host.")
+MASKED_INFRASTRUCTURE = frozenset({"cloud.provider", "cloud.platform", "cloud.region", "host.arch", "host.type"})
 
 
-def is_safe_resource(key: str) -> bool:
-    return key.startswith(SAFE_RESOURCE) or key in SAFE_HOST
+def is_safe_resource(key: str, masked: bool = False) -> bool:
+    if not (key.startswith(SAFE_RESOURCE) or key in SAFE_HOST):
+        return False
+    return not masked or not key.startswith(INFRASTRUCTURE) or key in MASKED_INFRASTRUCTURE
 
 _instance: Tuple[int, str] = (0, "")
 
@@ -187,7 +193,7 @@ class XrayExporter(SpanExporter):
             name = span.name or ""
         else:
             return None
-        resource = {k: v for k, v in dict(span.resource.attributes).items() if is_safe_resource(k)}
+        resource = {k: v for k, v in dict(span.resource.attributes).items() if is_safe_resource(k, masked)}
         resource.update(self._resource)
         # ours even when the provider has one: a provider made before a fork gives every worker the same id
         resource["service.instance.id"] = instance_id()

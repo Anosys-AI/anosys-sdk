@@ -55,6 +55,12 @@ const NAMING_ATTRIBUTES = new Set([
 ]);
 // The resource keys that are sent: what the service is and where it runs, never addresses (not host.ip or host.mac)
 const SAFE_RESOURCE = /^(service\.|telemetry\.sdk\.|deployment\.environment|cloud\.|k8s\.|faas\.)|^host\.(name|id|arch|type)$/;
+// In masked sharing, where the service runs is kept only as coarse facts: no host, pod, namespace,
+// account, resource or function names
+const INFRASTRUCTURE = /^(cloud|k8s|faas|host)\./;
+const MASKED_INFRASTRUCTURE = new Set(['cloud.provider', 'cloud.platform', 'cloud.region', 'host.arch', 'host.type']);
+const isSafeResource = (key, masked = false) => SAFE_RESOURCE.test(key)
+  && (!masked || !INFRASTRUCTURE.test(key) || MASKED_INFRASTRUCTURE.has(key));
 
 // Spans of AI libraries: the provider loggers send them
 const AI_SCOPE = /openai|anthropic|claude|traceai|openinference|gen_?ai|langchain|llama/i;
@@ -269,7 +275,7 @@ class XrayExporter {
       return null;
     }
     const resource = {
-      ...Object.fromEntries(Object.entries(span.resource?.attributes ?? {}).filter(([k]) => SAFE_RESOURCE.test(k))),
+      ...Object.fromEntries(Object.entries(span.resource?.attributes ?? {}).filter(([k]) => isSafeResource(k, this._masked))),
       ...this._resource,
     };
     resource['service.instance.id'] = INSTANCE_ID; // the same in every AnoSys SDK: 32 hex, one per process

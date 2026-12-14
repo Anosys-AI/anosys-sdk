@@ -147,43 +147,65 @@ const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(
 const HEADER_MAX = 512; // characters of traceparent and tracestate read; longer values are not valid ones
 
 /**
- * The context to start a request span in when the request continues a caller's trace: a valid W3C
- * `traceparent` (and its `tracestate`) makes the request span a child of the caller's span, in the
- * same trace. null otherwise, and when a span is open already (the app's own server instrumentation
- * has continued the trace). Never throws: a malformed header is ignored.
- *
- * Incoming trace context is always continued, as any server does; ANOSYS_PROPAGATE only governs the
- * headers added to the app's outgoing calls. A caller that did not sample its trace still gets this
- * request recorded: xRay records every request, and keeps the caller's trace and span ids. The
- * session in `baggage` is read by the session middleware, as before.
+ * The caller's span context from a valid W3C `traceparent` (and its `tracestate`), or null: for a
+ * malformed header, and when a span is open already (the app's own server instrumentation has
+ * continued the trace). Never throws.
  */
-function remoteParent(traceparent, tracestate) {
+function caller(traceparent, tracestate) {
   try {
     const header = Array.isArray(traceparent) ? (traceparent.length === 1 ? traceparent[0] : null) : traceparent;
     if (typeof header !== 'string' || !header || header.length > HEADER_MAX) return null;
     const api = otelApi();
-    const active = api.context.active();
-    const open = api.trace.getSpanContext(active);
+    const open = api.trace.getSpanContext(api.context.active());
     if (open && api.trace.isSpanContextValid(open)) return null;
     const m = TRACEPARENT.exec(header.trim());
     if (!m) return null;
     const [, version, traceId, spanId, flags, rest] = m;
     if (version === 'ff' || (version === '00' && rest !== undefined)) return null;
-    const remote = { traceId, spanId, isRemote: true, traceFlags: parseInt(flags, 16) | 1 }; // 1: sampled
+    const remote = { traceId, spanId, isRemote: true, traceFlags: parseInt(flags, 16) & 1 };
     if (!api.trace.isSpanContextValid(remote)) return null; // ids of all zeros
     const vendors = Array.isArray(tracestate) ? tracestate.join(',') : tracestate;
     if (typeof vendors === 'string' && vendors && vendors.length <= HEADER_MAX && typeof api.createTraceState === 'function') {
       try { remote.traceState = api.createTraceState(vendors); } catch { /* the trace without its state */ }
     }
-    return api.trace.setSpanContext(active, remote);
+    return remote;
   } catch { return null; }
+}
+
+/**
+ * The context to start a request span in when the request continues a caller's trace: a valid,
+ * sampled W3C `traceparent` (and its `tracestate`) makes the request span a child of the caller's
+ * span, in the same trace. null otherwise.
+ *
+ * Incoming trace context is always continued, as any server does; ANOSYS_PROPAGATE only governs the
+ * headers added to the app's outgoing calls. A caller that did not sample its trace keeps it that
+ * way: see remoteLink. The session in `baggage` is read by the session middleware, as before.
+ */
+function remoteParent(traceparent, tracestate) {
+  try {
+    const remote = caller(traceparent, tracestate);
+    if (!remote || !(remote.traceFlags & 1)) return null;
+    const api = otelApi();
+    return api.trace.setSpanContext(api.context.active(), remote);
+  } catch { return null; }
+}
+
+/**
+ * The caller's span context when the caller did not sample its trace, else null. xRay still
+ * records the request, in a trace of its own linked to the caller's span, so the caller's decision
+ * is never turned into a sampled trace that its other services would then record.
+ */
+function remoteLink(traceparent, tracestate) {
+  const remote = caller(traceparent, tracestate);
+  return remote && !(remote.traceFlags & 1) ? remote : null;
 }
 
 /**
  * A new span and the context to run its code in, or null when xRay is off or anything goes wrong.
  * `parent`: the context to start it in (the caller's trace, for a request), else the active one.
+ * `links`: span contexts it is linked to (a caller that did not sample its trace).
  */
-function openScope(name, attributes, server = false, parent = null) {
+function openScope(name, attributes, server = false, parent = null, links = null) {
   if (!state.tracer || appSwitch()) return null;
   try {
     const api = otelApi();
@@ -194,7 +216,7 @@ function openScope(name, attributes, server = false, parent = null) {
       if (attributes['anosys.workflow_id']) attributes['anosys.workflow_id'] = shown(attributes['anosys.workflow_id'], true);
     }
     const base = parent || api.context.active();
-    const span = state.tracer.startSpan(name, { attributes, kind: server ? 1 : 0 }, base);
+    const span = state.tracer.startSpan(name, { attributes, kind: server ? 1 : 0, ...(links?.length ? { links: links.map((context) => ({ context })) } : {}) }, base);
     const scope = { span, run: api.context.with.bind(api.context, api.trace.setSpan(base, span)) };
     state.open.add(scope);
     return scope;
@@ -224,4 +246,4 @@ function endScope(scope, { error = null, failed = false, attributes = {} } = {})
   } catch { /* telemetry only */ }
 }
 
-module.exports = { INSTALL, INSTALL_CLIENTS, endScope, faultTest, flush, maskKeyFor, openScope, remoteParent, resourceOf, serviceVersion, shown, start, state, switchedOff, tell };
+module.exports = { INSTALL, INSTALL_CLIENTS, endScope, faultTest, flush, maskKeyFor, openScope, remoteLink, remoteParent, resourceOf, serviceVersion, shown, start, state, switchedOff, tell };

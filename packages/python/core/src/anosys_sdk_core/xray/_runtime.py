@@ -191,13 +191,15 @@ class Scope:
 
     __slots__ = ("span", "_context", "_token")
 
-    def __init__(self, name: str, attributes: Dict[str, Any], server: bool = False, parent: Any = None):
+    def __init__(self, name: str, attributes: Dict[str, Any], server: bool = False, parent: Any = None,
+                 links: Any = None):
         from opentelemetry import context, trace
 
         kind = trace.SpanKind.SERVER if server else trace.SpanKind.INTERNAL
         base = context.get_current() if parent is None else parent
         self._token: Any = None
         self.span = _tracer.start_span(name, context=base, attributes=attributes, kind=kind,
+                                       links=[trace.Link(c) for c in links or ()],
                                        record_exception=False, set_status_on_exception=False)
         self._context = trace.set_span_in_context(self.span, base)
 
@@ -250,10 +252,12 @@ class Scope:
             pass
 
 
-def open_scope(name: str, attributes: Dict[str, Any], server: bool = False, parent: Any = None) -> Optional[Scope]:
+def open_scope(name: str, attributes: Dict[str, Any], server: bool = False, parent: Any = None,
+               links: Any = None) -> Optional[Scope]:
     """
     A new span (not entered yet), or None when xRay is off or anything goes wrong. ``parent``: the
-    context to start it in (the caller's trace, for a request), else the current one.
+    context to start it in (the caller's trace, for a request), else the current one. ``links``:
+    span contexts it is linked to (a caller that did not sample its trace).
     """
     if _tracer is None or app_switch():
         return None
@@ -264,6 +268,6 @@ def open_scope(name: str, attributes: Dict[str, Any], server: bool = False, pare
             attributes = {**attributes, "anosys.node_id": name}
             if "anosys.workflow_id" in attributes:
                 attributes["anosys.workflow_id"] = shown(attributes["anosys.workflow_id"], workflow=True)
-        return Scope(name, attributes, server, parent)
+        return Scope(name, attributes, server, parent, links)
     except Exception:
         return None

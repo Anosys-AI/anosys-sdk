@@ -16,17 +16,11 @@ _ERROR = "anosys.error"
 _HEADER_MAX = 512  # characters of traceparent and tracestate read; longer values are not valid ones
 
 
-def remote_parent(traceparent: Any, tracestate: Any = None) -> Any:
+def _caller(traceparent: Any, tracestate: Any = None) -> Any:
     """
-    The context to start a request span in when the request continues a caller's trace: a valid
-    W3C ``traceparent`` (and its ``tracestate``) makes the request span a child of the caller's span,
-    in the same trace. None otherwise, and when a span is open already (the app's own server
-    instrumentation has continued the trace). Never raises: a malformed header is ignored.
-
-    Incoming trace context is always continued, as any server does; ANOSYS_PROPAGATE only governs
-    the headers added to the app's outgoing calls. A caller that did not sample its trace still gets
-    this request recorded: xRay records every request, and keeps the caller's trace and span ids.
-    The session in ``baggage`` is read by the session middleware, as before.
+    The caller's span context from a valid W3C ``traceparent`` (and its ``tracestate``), or None:
+    for a malformed header, and when a span is open already (the app's own server instrumentation
+    has continued the trace). Never raises.
     """
     try:
         if isinstance(traceparent, bytes):
@@ -35,31 +29,57 @@ def remote_parent(traceparent: Any, tracestate: Any = None) -> Any:
             tracestate = tracestate.decode("latin-1")
         if not isinstance(traceparent, str) or not traceparent or len(traceparent) > _HEADER_MAX:
             return None
-        from opentelemetry import context, trace
+        from opentelemetry import trace
         from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-        current = context.get_current()
-        if trace.get_current_span(current).get_span_context().is_valid:
+        if trace.get_current_span().get_span_context().is_valid:
             return None
         carrier = {"traceparent": traceparent}
         if isinstance(tracestate, str) and tracestate and len(tracestate) <= _HEADER_MAX:
             carrier["tracestate"] = tracestate
         found = trace.get_current_span(TraceContextTextMapPropagator().extract(carrier)).get_span_context()
-        if not found.is_valid:
-            return None
-        remote = trace.SpanContext(found.trace_id, found.span_id, is_remote=True,
-                                   trace_flags=trace.TraceFlags(found.trace_flags | trace.TraceFlags.SAMPLED),
-                                   trace_state=found.trace_state)
-        return trace.set_span_in_context(trace.NonRecordingSpan(remote), current)
+        return found if found.is_valid else None
     except Exception:
         return None
+
+
+def remote_parent(traceparent: Any, tracestate: Any = None) -> Any:
+    """
+    The context to start a request span in when the request continues a caller's trace: a valid,
+    sampled W3C ``traceparent`` (and its ``tracestate``) makes the request span a child of the
+    caller's span, in the same trace. None otherwise.
+
+    Incoming trace context is always continued, as any server does; ANOSYS_PROPAGATE only governs
+    the headers added to the app's outgoing calls. A caller that did not sample its trace keeps it
+    that way: see ``remote_link``. The session in ``baggage`` is read by the session middleware.
+    """
+    try:
+        from opentelemetry import context, trace
+
+        found = _caller(traceparent, tracestate)
+        if found is None or not found.trace_flags.sampled:
+            return None
+        return trace.set_span_in_context(trace.NonRecordingSpan(found), context.get_current())
+    except Exception:
+        return None
+
+
+def remote_link(traceparent: Any, tracestate: Any = None) -> Any:
+    """
+    The caller's span context when the caller did not sample its trace, else None. xRay still
+    records the request, in a trace of its own linked to the caller's span, so the caller's
+    decision is never turned into a sampled trace that its other services would then record.
+    """
+    found = _caller(traceparent, tracestate)
+    return found if found is not None and not found.trace_flags.sampled else None
 
 
 def _open(method: Any, traceparent: Any = None, tracestate: Any = None) -> Optional[_runtime.Scope]:
     attributes = step_attributes("api.request", "endpoint")
     attributes["http.request.method"] = str(method)[:16]
     parent = remote_parent(traceparent, tracestate) if traceparent else None
-    return _runtime.open_scope("api.request", attributes, server=True, parent=parent)
+    link = remote_link(traceparent, tracestate) if traceparent and parent is None else None
+    return _runtime.open_scope("api.request", attributes, server=True, parent=parent, links=[link] if link else None)
 
 
 def _asgi_headers(scope: Dict[str, Any]) -> Tuple[Any, Any]:

@@ -23,7 +23,7 @@ const { anosysSessionMiddleware } = require('../session.js');
 const { routeTemplate } = require('./express.js');
 const { cleanId, outcomeLabel, reportedFailure, routeId, stepAttributes } = require('./names.js');
 const { caught, handoff, pickup, loop, measure, outcome, result } = require('./notes.js');
-const { endScope, flush, openScope, remoteParent, shown, start, state, tell } = require('./runtime.js');
+const { endScope, flush, openScope, remoteLink, remoteParent, shown, start, state, tell } = require('./runtime.js');
 
 /** Start xRay. Call it once, when the app starts; calling it again changes nothing. True when tracing is on. */
 function init(options) {
@@ -121,8 +121,11 @@ function middleware() {
   return function anosysXray(req, res, next) {
     return session(req, res, () => {
       // a request that carries a W3C traceparent continues the caller's trace (see remoteParent)
-      const parent = req?.headers?.traceparent ? remoteParent(req.headers.traceparent, req.headers.tracestate) : null;
-      const scope = openScope('api.request', { ...stepAttributes('api.request', { type: 'endpoint' }), 'http.request.method': String(req?.method || 'GET').slice(0, 16) }, true, parent);
+      // (a caller that did not sample its trace: a trace of its own, linked to the caller's span)
+      const header = req?.headers?.traceparent;
+      const parent = header ? remoteParent(header, req.headers.tracestate) : null;
+      const link = header && !parent ? remoteLink(header, req.headers.tracestate) : null;
+      const scope = openScope('api.request', { ...stepAttributes('api.request', { type: 'endpoint' }), 'http.request.method': String(req?.method || 'GET').slice(0, 16) }, true, parent, link ? [link] : null);
       if (!scope) return next();
       let open = true;
       const end = () => {

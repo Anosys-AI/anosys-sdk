@@ -103,6 +103,18 @@ describe('xray shared cases', () => {
     for (const c of CASES.handoff_tokens) assert.equal(keyedToken(c.app_id, c.id), c.token, JSON.stringify(c));
   });
 
+  it('handoff and result hashes are keyed with ANOSYS_MASK_KEY when it is set', () => {
+    const { handoffToken, keyedToken } = require('../src/xray/notes.js');
+    const before = process.env.ANOSYS_MASK_KEY;
+    try {
+      process.env.ANOSYS_MASK_KEY = ' a-secret ';
+      assert.equal(handoffToken('job1', { resource: { attributes: { 'anosys.app_id': 'APP123' } } }), keyedToken('a-secret', 'job1'));
+      assert.notEqual(keyedToken('a-secret', 'job1'), keyedToken('APP123', 'job1'));
+    } finally {
+      if (before === undefined) delete process.env.ANOSYS_MASK_KEY; else process.env.ANOSYS_MASK_KEY = before;
+    }
+  });
+
   it('a map can link to another service\'s step', () => {
     const c = CASES.cross_service_map;
     const app = appMap.validate(c.file);
@@ -137,6 +149,23 @@ describe('xray shared cases', () => {
       assert.equal(kept[key], resource[key], key);
     }
     for (const key of ['host.ip', 'host.mac', 'process.command_line', 'os.type', 'host.name.extra']) assert.equal(kept[key], undefined, key);
+  });
+
+  it('masked sharing keeps only coarse facts of where the service runs', () => {
+    const { XrayExporter, TRACER_NAME } = require('../src/xray/export.js');
+    const resource = {
+      'service.name': 's', 'cloud.provider': 'aws', 'cloud.platform': 'aws_eks', 'cloud.region': 'eu-west-1', 'cloud.account.id': '123456789012',
+      'cloud.resource_id': 'arn:aws:lambda:eu-west-1:123456789012:function:shop', 'k8s.pod.name': 'web-1', 'k8s.namespace.name': 'shop',
+      'k8s.cluster.name': 'prod', 'faas.name': 'shop', 'host.name': 'web-1', 'host.id': 'i-1', 'host.arch': 'arm64', 'host.type': 'm7g',
+    };
+    const span = {
+      instrumentationScope: { name: TRACER_NAME }, attributes: {}, name: 'fn.a.b', kind: 0, resource: { attributes: resource },
+      spanContext: () => ({ traceId: '1'.repeat(32), spanId: '2'.repeat(16) }), startTime: [1, 0], endTime: [2, 0], status: { code: 1 },
+    };
+    const kept = JSON.parse(new XrayExporter({ 'anosys.app_id': 'a', 'anosys.sharing_mode': 'masked' })._record(span, 'full').otel_resource);
+    const infra = Object.keys(kept).filter((k) => /^(cloud|k8s|faas|host)\./.test(k)).sort();
+    assert.deepEqual(infra, ['cloud.platform', 'cloud.provider', 'cloud.region', 'host.arch', 'host.type']);
+    assert.equal(kept['service.name'], 's');
   });
 
   it('says what is wrong with a map', () => {
@@ -354,7 +383,7 @@ describe('xray.step keeps functions as they are', () => {
     });
     const cases = [
       { traceparent: `00-${TRACE}-${PARENT}-01`, tracestate: 'vendor=v1' },
-      { traceparent: `00-${TRACE}-${PARENT}-00` }, // not sampled by the caller: still recorded
+      { traceparent: `00-${TRACE}-${PARENT}-00` }, // not sampled by the caller: recorded in a trace of its own, linked
       { traceparent: '00-zz-bad' }, { traceparent: `00-${'0'.repeat(32)}-${PARENT}-01` },
       { traceparent: `ff-${TRACE}-${PARENT}-01` }, { traceparent: `00-${TRACE}-${PARENT}-01-extra` },
       { traceparent: [`00-${TRACE}-${PARENT}-01`, `00-${TRACE}-${PARENT}-01`] }, { traceparent: 'x'.repeat(600) }, {},
@@ -364,9 +393,14 @@ describe('xray.step keeps functions as they are', () => {
     const ids = ({ span }) => [span.spanContext().traceId, span.parentSpanContext?.spanId ?? span.parentSpanId ?? null, span.kind];
     assert.deepEqual(ids(got[0]), [TRACE, PARENT, 1]);
     assert.equal(got[0].span.spanContext().traceState?.get('vendor'), 'v1');
-    assert.deepEqual(ids(got[1]), [TRACE, PARENT, 1]);
+    // a caller that did not sample its trace keeps it unsampled: the request is still recorded, in a
+    // trace of its own that links to the caller's span, so nothing downstream is told to sample it
+    const [unsampledTrace, unsampledParent] = ids(got[1]);
+    assert.notEqual(unsampledTrace, TRACE);
+    assert.equal(unsampledParent, null);
     assert.equal(got[1].span.constructor.name === 'NonRecordingSpan', false); // a real, recorded span
-    assert.equal(got[1].span.spanContext().traceFlags & 1, 1);
+    assert.deepEqual(got[1].span.links.map((l) => [l.context.traceId, l.context.spanId, l.context.traceFlags]), [[TRACE, PARENT, 0]]);
+    for (const one of [got[0], ...got.slice(2)]) assert.deepEqual(one.span.links ?? [], []);
     for (const one of got.slice(2)) {
       const [traceId, parent] = ids(one);
       assert.notEqual(traceId, TRACE);
@@ -381,6 +415,10 @@ describe('xray.step keeps functions as they are', () => {
       assert.equal(remoteParent(`00-${TRACE}-${PARENT}-01`), null);
       own.end();
     });
+    const { remoteLink } = require('../src/xray/runtime.js');
+    assert.equal(remoteParent(`00-${TRACE}-${PARENT}-00`), null);
+    assert.equal(remoteLink(`00-${TRACE}-${PARENT}-01`), null);
+    assert.deepEqual([remoteLink(`00-${TRACE}-${PARENT}-00`)?.traceId, remoteLink('00-zz-bad')], [TRACE, null]);
     assert.equal(remoteParent(null), null);
     assert.equal(remoteParent(42), null);
     assert.equal(trace.getSpanContext(remoteParent(`00-${TRACE}-${PARENT}-01`, ['a=1', 'b=2'])).traceState.get('b'), '2');

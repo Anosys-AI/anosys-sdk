@@ -98,9 +98,20 @@ function validate(data) {
   (data.links || []).forEach((link, i) => {
     const { from, to } = isObject(link) ? link : {};
     const missing = [from, to].filter((end) => !steps.has(end)).map((end) => (typeof end === 'string' ? end : '?'));
-    if (missing.length === 1 && missing[0] === to && isStepId(to)) {
+    const other = isObject(link) ? link.service : undefined;
+    if (given(other) && (!isText(other) || other === data.service)) {
+      problems.push(`link ${i + 1}: "service" must name another service`);
+      return;
+    }
+    if (given(other) && missing.length === 1 && missing[0] === to && isStepId(to)) {
       // A call or handoff to another service: its step is in that service's map, not in this one
-      notes.push(`link ${i + 1}: ${to} is not in steps; it must be a step in another service's map`);
+      notes.push(`link ${i + 1}: ${to} is a step of the ${other} service`);
+    } else if (given(other) && !missing.length) {
+      problems.push(`link ${i + 1}: ${to} is in steps; "service" is only for a step of another service`);
+      return;
+    } else if (missing.length === 1 && missing[0] === to && isStepId(to)) {
+      problems.push(`link ${i + 1}: ${to} is not in steps (for a step of another service, add "service")`);
+      return;
     } else if (missing.length) {
       problems.push(`link ${i + 1}: ${missing.join(', ').slice(0, 200)} is not in steps`);
       return;
